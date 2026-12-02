@@ -38,10 +38,12 @@ a level colour ramp from hot to cool (ember → amber → sage → lake), Outfit
 ```
 ./gradlew testDebugUnitTest          # detector accuracy + tracker tests
 ./gradlew recordRoborazziDebug       # renders docs/screenshots/
-./gradlew assembleRelease            # app/build/outputs/apk/release/app-release.apk
+./gradlew assembleRelease            # unsigned APK in app/build/outputs/apk/release/
 ```
 
 ## Debugging with real audio
+
+For repeatable, signed APKs, see [Release signing](docs/RELEASE_SIGNING.md).
 
 Launch with `adb shell am start -n com.celestiallemon.tuner/.MainActivity --ez capture true` to save the raw mic
 input to `/sdcard/Android/data/com.celestiallemon.tuner/files/capture.f32`, then pull it and replay it through the

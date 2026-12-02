@@ -13,7 +13,11 @@ android {
         applicationId = "com.celestiallemon.tuner"
         minSdk = 29
         targetSdk = 37
-        versionCode = 1
+        versionCode = providers.gradleProperty("fretwiseVersionCode").map { value ->
+            requireNotNull(value.toIntOrNull()?.takeIf { it in 2..2_100_000_000 }) {
+                "fretwiseVersionCode must be an integer from 2 through 2100000000"
+            }
+        }.orElse(1).get()
         versionName = "1.0.0"
     }
 
@@ -22,8 +26,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // Personal app with no store listing: sign release builds with the local debug key so they install directly.
-            signingConfig = signingConfigs.getByName("debug")
+            // Release APKs are signed separately by the release workflow, never with a debug key.
         }
     }
 
