@@ -5,6 +5,8 @@ import com.celestiallemon.tuner.playalong.BeatPoint
 import com.celestiallemon.tuner.playalong.ChordEvent
 import com.celestiallemon.tuner.playalong.ChordLibrary
 import com.celestiallemon.tuner.playalong.SongChart
+import com.celestiallemon.tuner.playalong.SongSection
+import com.celestiallemon.tuner.playalong.loopStartAtVideoEnd
 import com.celestiallemon.tuner.repertoire.BackupFormat
 import com.celestiallemon.tuner.repertoire.Level
 import com.celestiallemon.tuner.repertoire.Song
@@ -20,6 +22,16 @@ import java.time.LocalDate
 
 class PlayAlongTest {
     private val chartsDir = File("src/main/assets/charts")
+
+    @Test
+    fun sectionLoopAtVideoEndRestartsOnlyIfTheStartIsPlayable() {
+        val section = SongSection(0, "Outro", 4.0, 8.0, 8.0, 12.0, emptyList())
+        assertEquals(8_000L, section.loopStartAtVideoEnd(12_000L))
+        assertEquals(8_000L, section.loopStartAtVideoEnd(10_000L))
+        assertNull(section.loopStartAtVideoEnd(8_000L))
+        assertNull(section.loopStartAtVideoEnd(-1))
+        assertNull(section.copy(endSec = 8.0).loopStartAtVideoEnd(12_000L))
+    }
 
     @Test
     fun allBundledChartsParseAndResolveEveryChord() {

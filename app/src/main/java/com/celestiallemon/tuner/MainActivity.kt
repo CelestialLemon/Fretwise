@@ -198,6 +198,7 @@ class MainActivity : ComponentActivity() {
                                         metronome.setBpm(bpm)
                                         metronome.play()
                                     },
+                                    onDrillTempoChange = metronome::setBpm,
                                     onStopMetronome = metronome::stop,
                                     onBack = { practiceRoute = PracticeRoute.Home },
                                     onPlaySong = ::launchPlayAlong,

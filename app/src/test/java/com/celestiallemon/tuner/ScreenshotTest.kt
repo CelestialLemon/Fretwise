@@ -188,6 +188,7 @@ class ScreenshotTest {
                 engine = null,
                 metronomePlaying = false,
                 onStartMetronome = { _, _ -> },
+                onDrillTempoChange = {},
                 onStopMetronome = {},
                 onBack = {},
                 onPlaySong = {},

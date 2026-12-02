@@ -43,6 +43,13 @@ data class SongSection(
     val chords: List<String>,
 )
 
+/** A loop can restart at EOF only if its start is still inside the picked video. */
+internal fun SongSection.loopStartAtVideoEnd(durationMs: Long): Long? {
+    val startMs = (startSec * 1000).toLong()
+    val endMs = (endSec * 1000).toLong()
+    return startMs.takeIf { it in 0 until durationMs && endMs > it }
+}
+
 /** One step in a chord-change drill loop. */
 data class ProgressionStep(
     val chord: String,

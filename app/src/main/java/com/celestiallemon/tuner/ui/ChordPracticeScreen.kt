@@ -96,6 +96,7 @@ fun ChordPracticeScreen(
     engine: MetronomeEngine?,
     metronomePlaying: Boolean,
     onStartMetronome: (bpm: Int, signature: TimeSignature) -> Unit,
+    onDrillTempoChange: (Int) -> Unit,
     onStopMetronome: () -> Unit,
     onBack: () -> Unit,
     onPlaySong: (Song) -> Unit,
@@ -138,12 +139,14 @@ fun ChordPracticeScreen(
         onDispose { onStopMetronome() }
     }
 
-    // Sync tempo changes live while the drill is running.
-    LaunchedEffect(drillBpm, signature, metronomePlaying) {
-        if (metronomePlaying && engine != null) {
-            engine.bpm = drillBpm
-            if (engine.signature != signature) engine.signature = signature
-        }
+    fun updateDrillBpm(bpm: Int) {
+        if (bpm == drillBpm) return
+        drillBpm = bpm
+        if (metronomePlaying) onDrillTempoChange(bpm)
+    }
+
+    LaunchedEffect(signature, metronomePlaying) {
+        if (metronomePlaying && engine != null && engine.signature != signature) engine.signature = signature
     }
 
     // Track current beat and fractional progress from the audio playhead so offbeat ("&") strums highlight accurately.
@@ -553,7 +556,7 @@ fun ChordPracticeScreen(
                             horizontalArrangement = Arrangement.Center,
                         ) {
                             IconButton(
-                                onClick = { drillBpm = (drillBpm - 5).coerceAtLeast(MinBpm) },
+                                onClick = { updateDrillBpm((drillBpm - 5).coerceAtLeast(MinBpm)) },
                                 modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(Icons.Rounded.Remove, "Slower")
@@ -563,7 +566,7 @@ fun ChordPracticeScreen(
                                 Text("BPM", style = MaterialTheme.typography.labelSmall, color = Palette.Muted)
                             }
                             IconButton(
-                                onClick = { drillBpm = (drillBpm + 5).coerceAtMost(MaxBpm) },
+                                onClick = { updateDrillBpm((drillBpm + 5).coerceAtMost(MaxBpm)) },
                                 modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(Icons.Rounded.Add, "Faster")
@@ -582,7 +585,7 @@ fun ChordPracticeScreen(
                                         .weight(1f)
                                         .clip(CircleShape)
                                         .background(if (selected) Palette.Brass else MaterialTheme.colorScheme.surfaceContainerHigh)
-                                        .clickable { drillBpm = target }
+                                        .clickable { updateDrillBpm(target) }
                                         .padding(vertical = 7.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {

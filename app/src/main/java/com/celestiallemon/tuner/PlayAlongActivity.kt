@@ -96,6 +96,7 @@ import com.celestiallemon.tuner.playalong.ChartRepository
 import com.celestiallemon.tuner.playalong.SongChart
 import com.celestiallemon.tuner.playalong.SongSection
 import com.celestiallemon.tuner.playalong.VideoLibrary
+import com.celestiallemon.tuner.playalong.loopStartAtVideoEnd
 import com.celestiallemon.tuner.repertoire.Song
 import com.celestiallemon.tuner.repertoire.youtubeUrl
 import com.celestiallemon.tuner.ui.FretwiseTheme
@@ -426,6 +427,13 @@ private fun PlayAlongScreen(
                     durationMs = player.duration
                 }
                 if (playbackState == Player.STATE_ENDED) {
+                    // The position poll can miss the last tick, especially when a section ends at EOF.
+                    val restartMs = loopedSection?.loopStartAtVideoEnd(player.duration)
+                    if (restartMs != null && player.playWhenReady) {
+                        player.seekTo(restartMs)
+                        positionMs = restartMs
+                        return
+                    }
                     ended = true
                     controlsVisible = true
                 }
