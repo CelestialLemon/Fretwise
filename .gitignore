@@ -14,3 +14,26 @@ local.properties
 # Signing
 *.jks
 *.keystore
+
+# Play-along workspaces and media. They belong outside the repo (see tools/playalong/README.md);
+# this is a backstop, because songs, videos and lyrics are copyrighted.
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+*.opus
+*.json3
+*.vtt
+*.srt
+*.lrc
+chart.draft.json
+tools/playalong/.work/
+tools/playalong/work/
+tools/playalong/output/
+tools/playalong/**/qa/
+__pycache__/
