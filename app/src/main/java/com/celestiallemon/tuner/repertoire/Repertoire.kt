@@ -155,8 +155,8 @@ fun youtubeUrl(song: Song): String {
  * Copies [chart]'s facts into a song linked to it, and records them in [Song.syncedChart]. A value is replaced only
  * while it still equals the one copied last time, so anything the user changed or cleared is kept.
  *
- * The last copied facts are stored with the song rather than taken from the old chart, because the new chart may
- * already have been saved by a sync that was killed before it could save the songs.
+ * The last copied facts are stored with the song rather than taken from the old chart, because the song may be older
+ * than that chart, e.g. after restoring a backup.
  *
  * @param previous the old chart, for a song without recorded facts. Its blank values are filled in too.
  */

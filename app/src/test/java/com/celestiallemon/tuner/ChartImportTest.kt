@@ -19,7 +19,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.celestiallemon.tuner.playalong.BeatPoint
 import com.celestiallemon.tuner.playalong.ChartImportResult
 import com.celestiallemon.tuner.playalong.ChartRepository
+import com.celestiallemon.tuner.playalong.ChartSource
 import com.celestiallemon.tuner.playalong.ChordEvent
+import com.celestiallemon.tuner.playalong.LoadedChart
 import com.celestiallemon.tuner.playalong.RejectedChart
 import com.celestiallemon.tuner.playalong.SongChart
 import com.celestiallemon.tuner.playalong.VideoLibrary
@@ -83,8 +85,20 @@ class ChartImportTest {
 
     private fun push(chart: SongChart, name: String = "${chart.id}.json") = File(pushedDir, name).apply { writeText(json(chart)) }
 
-    private fun import(folder: Uri? = null, songs: List<Song> = emptyList()): ChartImportResult =
-        runBlocking { ChartRepository.importExternalCharts(app, folder, songs) }
+    private fun import(folder: Uri? = null, songs: List<Song> = emptyList()): ChartImportResult = runBlocking {
+        val scan = ChartRepository.scanExternalCharts(app, folder, songs)
+        assertEquals(emptyList<RejectedChart>(), ChartRepository.saveImported(app, scan.toSave))
+        assertEquals(ChartRepository.loadAll(app), scan.charts)
+        scan.result
+    }
+
+    private fun loadById(id: String) = ChartRepository.loadByIdWithSource(app, id)?.chart
+
+    /** Finds the video like the play-along screen does. */
+    private fun resolveVideo(song: Song): Uri? {
+        val loaded = ChartRepository.loadByIdWithSource(app, song.chartId!!)
+        return VideoLibrary(app).resolveVideo(song, loaded?.chart, loaded?.source)
+    }
 
     private fun song(chartId: String, title: String, artist: String = "") =
         Song(id = "s-$chartId", title = title, artist = artist, levelSince = 0, addedAt = 0, chartId = chartId)
@@ -207,7 +221,7 @@ class ChartImportTest {
 
     @Test
     fun draftsNeverReachTheAppNorBeatAFinishedChart() {
-        val finished = push(chart).apply { setLastModified(1_000_000) }
+        push(chart).setLastModified(1_000_000)
         fun draft(name: String, text: String) = File(pushedDir, name).apply { writeText(text) }.name
         val drafts = listOf(
             draft("chart.draft.json", json(chart.copy(bpm = 1.0))),
@@ -226,10 +240,20 @@ class ChartImportTest {
         assertEquals(drafts.toSet(), result.rejected.map { it.fileName }.toSet())
         assertEquals(listOf(chart), result.added)
 
-        // "Todo" is also a word that songs are called.
-        finished.delete()
-        push(chart.copy(id = "spanish", title = "Todo de Ti", outputFilename = "Todo.mp4"))
-        assertEquals(listOf("spanish"), import().added.map { it.id })
+    }
+
+    @Test
+    fun todoIsAlsoAWordInSongTitles() {
+        // The same lists as in tools/playalong/test/run_tests.mjs.
+        val drafts = listOf(
+            "TODO", "todo", " Todo ", "[TODO]", "[todo] name", "TODO: Song Title", "Todo: name it", "TODO (check)", "todo(check)",
+            "TODO - check", "TODO- check", "Song TODO",
+        )
+        val songs = listOf("TODO DE TI", "Todo de Ti", "todo de ti", "SOBRE TODO", "Sobre Todo (Live)", "TODO DE TI (Live)", "Método: Uno", "Todo-Poderoso")
+        (drafts + songs).forEachIndexed { i, title -> push(chart.copy(id = "song$i", title = title, outputFilename = "$i.mp4"), "$title.json") }
+        val result = import()
+        assertEquals(drafts.map { "$it.json" }.toSet(), result.rejected.map { it.fileName }.toSet())
+        assertEquals(songs.toSet(), result.added.map { it.title }.toSet())
     }
 
     @Test
@@ -259,8 +283,8 @@ class ChartImportTest {
             File(pickedDir, "campfire.json").writeText(json(picked))
             FolderProvider.modified = pickedModified
             import(tree)
-            val synced = ChartRepository.loadById(app, "campfire")!!
-            return synced to VideoLibrary(app).resolveVideo(song, synced)
+            val synced = loadById("campfire")!!
+            return synced to resolveVideo(song)
         }
 
         assertEquals("USB copy is newer", usbChart to usbVideo, syncAndResolve(2_000_000, 1_000_000))
@@ -273,35 +297,68 @@ class ChartImportTest {
         // The chart stays the same, but a newer copy of the pair arrives in the other folder.
         FolderProvider.modified = 3_000_000
         assertEquals(ChartImportResult(), import(tree))
-        assertEquals(pickedVideo, VideoLibrary(app).resolveVideo(song, chart))
+        assertEquals(pickedVideo, resolveVideo(song))
 
         // A video linked to the song by hand always wins.
         val linked = Uri.fromFile(File(app.cacheDir, "linked.mp4").apply { writeText("linked") })
-        assertEquals(linked, VideoLibrary(app).resolveVideo(song.copy(videoUri = linked.toString()), chart))
+        assertEquals(linked, resolveVideo(song.copy(videoUri = linked.toString())))
 
         // The other folder is still searched if the video is missing, and first for bundled songs.
         assertEquals(usbChart to usbVideo, syncAndResolve(2_000_000, 1_000_000))
         File(pushedDir, "Campfire.mp4").delete()
-        assertEquals(pickedVideo, VideoLibrary(app).resolveVideo(song, usbChart))
-        val bundled = ChartRepository.loadById(app, "mine")!!
+        assertEquals(pickedVideo, resolveVideo(song))
+        val bundled = loadById("mine")!!
         for (dir in listOf(pushedDir, pickedDir)) File(dir, bundled.outputFilename).writeText("video")
         File(importedDir, "mine.json").writeText("""{"importedFrom":"app_videos"}""")
         assertEquals(
             DocumentsContract.buildDocumentUriUsingTree(tree, bundled.outputFilename),
-            VideoLibrary(app).resolveVideo(song("mine", "Mine"), bundled),
+            resolveVideo(song("mine", "Mine")),
         )
     }
 
     @Test
+    fun theVideoMatchesTheChartThatWasReadEvenIfASyncReplacesItMeanwhile() {
+        val tree = pickFolder()
+        val usbVideo = Uri.fromFile(File(pushedDir, "Campfire.mp4").apply { writeText("usb") })
+        File(pickedDir, "Campfire.mp4").writeText("picked")
+        val pickedVideo = DocumentsContract.buildDocumentUriUsingTree(tree, "Campfire.mp4")
+        val song = song("campfire", "Campfire", "Nobody")
+        push(chart).setLastModified(1_000_000)
+        import(tree)
+        val before = ChartRepository.loadByIdWithSource(app, "campfire")!!
+        assertEquals(LoadedChart(chart, ChartSource.AppVideos), before)
+
+        val revised = chart.copy(bpm = 122.0)
+        File(pickedDir, "campfire.json").writeText(json(revised))
+        import(tree)
+        val after = ChartRepository.loadByIdWithSource(app, "campfire")!!
+        assertEquals(LoadedChart(revised, ChartSource.PickedFolder), after)
+
+        assertEquals(usbVideo, VideoLibrary(app).resolveVideo(song, before.chart, before.source))
+        assertEquals(pickedVideo, VideoLibrary(app).resolveVideo(song, after.chart, after.source))
+        importedDir.deleteRecursively()
+        assertEquals(usbVideo, VideoLibrary(app).resolveVideo(song, before.chart, before.source))
+    }
+
+    @Test
+    fun sectionAndStrumCanBeNull() {
+        File(pushedDir, "campfire.json").writeText(
+            """{"id":"campfire","title":"Campfire","artist":"Nobody","keyLabel":"","capoLabel":"Capo 3","bpm":100,"bar1StartSec":0,
+               "timeSig":"4/4","durationSec":20,"outputFilename":"Campfire.mp4","events":[{"c":"G","b":0,"n":4,"section":null,"strum":null}]}""",
+        )
+        assertEquals(listOf(chart.copy(events = listOf(ChordEvent("G", 0.0, 4.0)))), import().added)
+    }
+
+    @Test
     fun loadByIdReadsOneChart() {
-        assertEquals(ChartRepository.loadBundled(app).single { it.id == "mine" }, ChartRepository.loadById(app, "mine"))
+        assertEquals(ChartRepository.loadBundled(app).single { it.id == "mine" }, loadById("mine"))
         push(chart)
         import()
-        assertEquals(chart, ChartRepository.loadById(app, "campfire"))
+        assertEquals(chart, loadById("campfire"))
         File(importedDir, "mine.json").writeText(json(chart.copy(id = "mine", title = "Hijacked")))
-        assertEquals("Mine", ChartRepository.loadById(app, "mine")!!.title)
+        assertEquals("Mine", loadById("mine")!!.title)
         File(importedDir, "other.json").writeText(json(chart))
-        for (unknown in listOf("nope", "", "other", "../charts/campfire", "CAMPFIRE")) assertNull(unknown, ChartRepository.loadById(app, unknown))
+        for (unknown in listOf("nope", "", "other", "../charts/campfire", "CAMPFIRE")) assertNull(unknown, loadById(unknown))
     }
 
     @Test
@@ -321,14 +378,14 @@ class ChartImportTest {
 
     private fun savedSongs() = BackupFormat.json.decodeFromString(RepertoireData.serializer(), repertoireFile.readText()).songs
 
-    /** Starts the app's repertoire, runs [block], waits until what it changed is on disk, and stops it again. */
-    private fun withModel(block: (RepertoireViewModel) -> Unit) {
+    /** Starts the app's repertoire, runs [block], waits until what it changed is on disk (if [saved]), and stops it again. */
+    private fun withModel(saved: Boolean = true, block: (RepertoireViewModel) -> Unit) {
         val model = RepertoireViewModel(app)
         try {
             waitUntil { model.state.value.loaded }
             block(model)
             waitUntil { !model.isSyncing }
-            waitUntil { repertoireFile.exists() && savedSongs() == model.state.value.songs }
+            waitUntil { !saved || repertoireFile.exists() && savedSongs() == model.state.value.songs }
         } finally {
             model.viewModelScope.cancel()
         }
@@ -342,20 +399,76 @@ class ChartImportTest {
 
     private fun RepertoireViewModel.campfire() = state.value.songs.single { it.chartId == "campfire" }
 
-    @Test
-    fun aSyncKilledBeforeItSavedTheSongsIsFinishedByTheNextOne() {
+    /** A repertoire saved before [Song.syncedChart] was recorded, with the chart it was made from. */
+    private fun saveLegacyRepertoire() {
         push(chart)
-        withModel { assertEquals(100, it.sync().bpm) }
+        import()
+        repertoireFile.writeText(
+            """{"version":1,"songs":[{"id":"old","title":"Campfire","artist":"Nobody","bpm":100,"levelSince":5,"addedAt":4,
+               "practiced":["2026-01-02"],"chartId":"campfire","capoLabel":"Capo 7","chords":["G","C"]}]}""",
+        )
+        assertNull(BackupFormat.decode(repertoireFile.readText()).single().syncedChart)
+    }
 
-        // The revised chart reaches internal storage, and then the app dies.
-        push(chart.copy(bpm = 140.0, capoLabel = "Capo 5", keyLabel = "Key of A"))
-        assertEquals(1, import().updated.size)
-        assertEquals(100, savedSongs().single { it.chartId == "campfire" }.bpm)
+    /** Makes every write of [file] fail until the returned folder is deleted: it's where the temp file should go. */
+    private fun blockWritesTo(file: File) = File(file.path + ".tmp").apply { assertTrue(mkdirs()) }
 
+    private val revised = chart.copy(bpm = 140.0, capoLabel = "Capo 5", keyLabel = "Key of A")
+
+    private fun Song.synced() = listOf(id, bpm, capoLabel, keyLabel)
+
+    @Test
+    fun aFirstSyncThatStopsBeforeSavingTheSongsIsDoneAgainByTheNextOne() {
+        saveLegacyRepertoire()
+        val before = repertoireFile.readText()
+        push(revised)
+        val blocker = blockWritesTo(repertoireFile)
+        withModel(saved = false) { it.sync() }
+        assertEquals(before, repertoireFile.readText())
+        assertEquals("The old chart still shows what the user changed", chart, loadById("campfire"))
+
+        blocker.delete()
+        withModel { assertEquals(listOf("old", 140, "Capo 7", "Key of A"), it.sync().synced()) }
+        assertEquals(revised, loadById("campfire"))
+    }
+
+    @Test
+    fun aFirstSyncThatStopsBeforeSavingTheChartsIsFinishedByTheNextOne() {
+        saveLegacyRepertoire()
+        push(revised)
+        val blocker = blockWritesTo(File(importedDir, "campfire.json"))
+        withModel { assertEquals(listOf("old", 140, "Capo 7", "Key of A"), it.sync().synced()) }
+        assertEquals(chart, loadById("campfire"))
+
+        withModel { it.edit("old", SongDraft("My campfire", "Me", bpm = 90)) }
+        blocker.delete()
         withModel { model ->
             val song = model.sync()
-            assertEquals(listOf(140, "Capo 5", "Key of A"), listOf(song.bpm, song.capoLabel, song.keyLabel))
+            assertEquals(listOf("old", 90, "Capo 7", "Key of A"), song.synced())
+            assertEquals("My campfire", song.title)
         }
+        assertEquals(revised, loadById("campfire"))
+    }
+
+    @Test
+    fun aNewSongRenamedBeforeItsChartWasSavedStillGetsIt() {
+        push(chart)
+        val blocker = blockWritesTo(File(importedDir, "campfire.json"))
+        withModel { model -> model.edit(model.sync().id, SongDraft("My campfire", "Me", bpm = 90)) }
+        assertNull(loadById("campfire"))
+        blocker.delete()
+        withModel { assertEquals("My campfire" to 90, it.sync().let { song -> song.title to song.bpm }) }
+        assertEquals(chart, loadById("campfire"))
+    }
+
+    @Test
+    fun aRestoredSongCatchesUpWithAChartThatWasRevisedSince() {
+        push(chart)
+        withModel { assertEquals(100, it.sync().bpm) }
+        push(revised)
+        assertEquals(1, import().updated.size)
+        assertEquals(100, savedSongs().single { it.chartId == "campfire" }.bpm)
+        withModel { assertEquals(listOf(140, "Capo 5", "Key of A"), it.sync().synced().drop(1)) }
     }
 
     @Test
@@ -447,7 +560,7 @@ class ChartImportTest {
             assertFalse(Looper.getMainLooper().thread in FolderProvider.callers)
         }
         val video = File(pushedDir, "Campfire.mp4").apply { writeText("video") }
-        assertEquals(Uri.fromFile(video), VideoLibrary(app).resolveVideo(song, chart))
+        assertEquals(Uri.fromFile(video), resolveVideo(song))
     }
 
     private fun waitUntil(condition: () -> Boolean) {

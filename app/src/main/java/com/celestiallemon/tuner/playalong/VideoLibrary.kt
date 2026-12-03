@@ -33,10 +33,11 @@ class VideoLibrary(private val context: Context) {
     fun appVideosDir(): File? = context.getExternalFilesDir("videos")
 
     /**
-     * Finds a playable video URI for [song] (and optional [chart]), or null if not yet on the device. This reads
-     * files and asks other apps' storage providers, so don't call it on the main thread.
+     * Finds a playable video URI for [song] (and optional [chart]), or null if not yet on the device. [chartSource] is
+     * where that chart came from ([LoadedChart.source]). This reads files and asks other apps' storage providers, so
+     * don't call it on the main thread.
      */
-    fun resolveVideo(song: Song, chart: SongChart?): Uri? {
+    fun resolveVideo(song: Song, chart: SongChart?, chartSource: ChartSource?): Uri? {
         // 1. Direct per-song video URI.
         if (song.videoUri.isNotBlank()) {
             val uri = song.videoUri.toUri()
@@ -45,8 +46,7 @@ class VideoLibrary(private val context: Context) {
 
         // An imported chart and its video were copied to the same folder, so look there first. Otherwise, the picked one.
         val pickedFirst = listOfNotNull(pickedFolder(), appFolder())
-        val fromAppFolder = chart != null && ChartRepository.sourceOf(context, chart.id) == ChartSource.AppVideos
-        val folders = if (fromAppFolder) pickedFirst.asReversed() else pickedFirst
+        val folders = if (chartSource == ChartSource.AppVideos) pickedFirst.asReversed() else pickedFirst
 
         // 2. Exact filename match.
         val expectedName = chart?.outputFilename?.takeIf { it.isNotBlank() }

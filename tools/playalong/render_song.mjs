@@ -202,6 +202,25 @@ function findMedia(song, chartPath, media) {
 }
 
 /** Renders the chart and returns { video, stills }. */
+/** Gives a finished video its final name. Without `force` it never replaces a file, not even one that appeared just now. */
+export function publishVideo(tmpOut, out, force) {
+  if (force) return fs.renameSync(tmpOut, out);
+  try {
+    try {
+      fs.linkSync(tmpOut, out);
+    } catch (e) {
+      // Not every file system has hard links.
+      if (!['EXDEV', 'EPERM', 'ENOTSUP', 'ENOSYS'].includes(e.code)) throw e;
+      fs.copyFileSync(tmpOut, out, fs.constants.COPYFILE_EXCL);
+    }
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    throw new UserError(`${out} already exists. Pass --force to replace it.`);
+  } finally {
+    fs.rmSync(tmpOut, { force: true });
+  }
+}
+
 export async function renderSong(chartPath, options) {
   const song = readChart(chartPath);
   const { errors } = validateChart(song);
@@ -215,10 +234,7 @@ export async function renderSong(chartPath, options) {
   const qaDir = path.resolve(options['qa-dir'] ?? path.join(outDir, 'qa', song.id));
   const out = path.join(outDir, song.outputFilename);
   if (out === media) throw new UserError('The output would replace the source media. Choose another --out-dir.');
-  const refuseOverwrite = () => {
-    if (!options.force && fs.existsSync(out)) throw new UserError(`${out} already exists. Pass --force to replace it.`);
-  };
-  refuseOverwrite();
+  if (!options.force && fs.existsSync(out)) throw new UserError(`${out} already exists. Pass --force to replace it.`);
   const { hasVideo, hasAudio, durationSec } = probe(media);
   if (!hasAudio) throw new UserError(`${media} has no audio`);
   if (durationSec < song.durationSec - 1) {
@@ -269,10 +285,14 @@ export async function renderSong(chartPath, options) {
       throw new UserError(`The encoded video is incomplete (${made.durationSec.toFixed(1)}s of ${song.durationSec}s)`);
     }
     for (const { at, tmp } of stills) ffmpeg(['-y', '-ss', at, '-i', tmpOut, '-frames:v', '1', '-update', '1', tmp]);
-    // The video comes last, so that after any failure the same command can simply be run again.
-    refuseOverwrite();
-    for (const { tmp, file } of stills) fs.renameSync(tmp, file);
-    fs.renameSync(tmpOut, out);
+    // The video comes first: if another render got there before this one, its stills must stay too.
+    publishVideo(tmpOut, out, options.force);
+    try {
+      for (const { tmp, file } of stills) fs.renameSync(tmp, file);
+    } catch (e) {
+      if (!options.force) fs.rmSync(out); // So that the same command can simply be run again.
+      throw e;
+    }
   } finally {
     cleanUp();
     for (const signal of SIGNALS) process.off(signal, stayAlive);

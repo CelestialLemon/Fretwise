@@ -61,9 +61,9 @@ function strumPatternProblem(pattern) {
   return null;
 }
 
-// What `analyze` leaves in a draft. Not just any "todo", because that's a word in Spanish song titles.
-// The app applies the same rule when it imports a chart (ChartRepository.kt).
-const isTodo = v => typeof v === 'string' && (/\bTODO\b/.test(v) || /^\s*todo\s*([:(]|$)/i.test(v));
+// "TODO", "[TODO]", "TODO: ...", "TODO (...)", "TODO - ..." and "Capo TODO", but not "TODO DE TI" or "Sobre Todo (Live)":
+// it's also a word in Spanish song titles. The app applies the same rule when it imports a chart (ChartRepository.kt).
+const isTodo = v => typeof v === 'string' && (/^\s*\[?todo(\s*([:(\[\]]|$)|\s+-|-\s)/i.test(v) || /\p{Ll}\s+TODO\s*$/u.test(v));
 
 /** Returns { errors, warnings, draft } for a parsed chart. `draft` lists what still needs a human check. */
 export function validateChart(chart, { strictChords = false } = {}) {
@@ -79,7 +79,7 @@ export function validateChart(chart, { strictChords = false } = {}) {
   for (const key of ['keyLabel', 'capoLabel']) if (typeof chart[key] !== 'string') errors.push(`${key} must be text`);
   for (const key of ['bpm', 'durationSec']) if (!isNumber(chart[key]) || chart[key] <= 0) errors.push(`${key} must be a positive number`);
   if (!isNumber(chart.bar1StartSec) || chart.bar1StartSec < 0) errors.push('bar1StartSec must be 0 or more');
-  if (!Object.hasOwn(BEATS_PER_BAR, chart.timeSig)) errors.push(`timeSig must be one of ${Object.keys(BEATS_PER_BAR).join(', ')}`);
+  if (typeof chart.timeSig !== 'string' || !Object.hasOwn(BEATS_PER_BAR, chart.timeSig)) errors.push(`timeSig must be one of ${Object.keys(BEATS_PER_BAR).join(', ')}`);
 
   const file = chart.outputFilename;
   // The last group is refused by Android's shared storage; the first two would escape the target folder.
@@ -97,8 +97,8 @@ export function validateChart(chart, { strictChords = false } = {}) {
     if (!isNumber(e?.n) || e.n <= 0) errors.push(`${at}.n must be more than 0`);
     if (previous && e?.b <= previous.b) errors.push(`${at}.b must be later than the event before it`);
     else if (previous && e?.b < previous.b + previous.n - 1e-6) warnings.push(`${at} starts before the event before it ends`);
-    // Kotlin refuses the whole chart if one of these has the wrong type.
-    for (const key of ['section', 'strum']) if (e?.[key] !== undefined && typeof e[key] !== 'string') errors.push(`${at}.${key} must be text`);
+    // Kotlin refuses the whole chart if one of these has the wrong type. Only section and strum can be null (SongChart.kt).
+    for (const key of ['section', 'strum']) if (e?.[key] != null && typeof e[key] !== 'string') errors.push(`${at}.${key} must be text`);
     if (e?.letRing !== undefined && typeof e.letRing !== 'boolean') errors.push(`${at}.letRing must be true or false`);
     previous = e;
   });

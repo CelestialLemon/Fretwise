@@ -5,10 +5,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { after, test } from 'node:test';
+import { after, mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { KNOWN_CHORDS, exportChart, probe, readChart, validateChart } from '../lib.mjs';
-import { withOverlay } from '../render_song.mjs';
+import { publishVideo, withOverlay } from '../render_song.mjs';
 
 const TEST = path.dirname(fileURLToPath(import.meta.url));
 const TOOLS = path.dirname(TEST);
@@ -99,6 +99,7 @@ test('validate rejects broken charts', () => {
     [{ bpm: 0 }, /bpm/],
     [{ durationSec: '18' }, /durationSec/],
     [{ timeSig: '5/4' }, /timeSig/],
+    [{ timeSig: ['4/4'] }, /timeSig/],
     [{ bar1StartSec: -1 }, /bar1StartSec/],
     [{ events: [] }, /events/],
     [{ events: [{ c: 'G', b: 4, n: 4 }, { c: 'C', b: 0, n: 4 }] }, /events\[1\]\.b/],
@@ -108,7 +109,7 @@ test('validate rejects broken charts', () => {
     // Wrong types that Android would refuse.
     [{ title: 7 }, /title/],
     [{ keyLabel: 7 }, /keyLabel/],
-    [{ capoLabel: null }, /capoLabel/],
+    ...['title', 'artist', 'keyLabel', 'capoLabel', 'timeSig', 'outputFilename'].map(key => [{ [key]: null }, new RegExp(key)]),
     [{ bpm: '120' }, /bpm/],
     [{ events: [{ c: 7, b: 0, n: 4 }] }, /events\[0\]\.c/],
     [{ events: [{ c: 'G', b: '0', n: 4 }] }, /events\[0\]\.b/],
@@ -133,10 +134,23 @@ test('validate rejects broken charts', () => {
   assert.ok(!fs.existsSync(at('never.json')));
 });
 
+test('section and strum can be null, like in the app', () => {
+  const events = [{ c: 'G', b: 0, n: 4, section: null, strum: null }];
+  const file = write('nulls.json', { ...example, events });
+  ok(cli('validate', file));
+  ok(cli('export-chart', file, '--out', at('nulls_app.json')));
+  assert.deepEqual(readChart(at('nulls_app.json')).events, events); // ChartImportTest.kt reads such a chart.
+});
+
 test('drafts are recognized, but "todo" is also a word in song titles', () => {
   const draft = change => validateChart({ ...example, ...change }).draft.join('\n');
-  for (const title of ['TODO', 'todo', 'Todo: name it', 'TODO (maybe)', 'Song TODO']) assert.match(draft({ title }), /title/, title);
-  for (const title of ['Todo de Ti', 'Método']) assert.equal(draft({ title }), '');
+  // The same lists as in ChartImportTest.kt.
+  const drafts = ['TODO', 'todo', ' Todo ', '[TODO]', '[todo] name', 'TODO: Song Title', 'Todo: name it', 'TODO (check)', 'todo(check)',
+    'TODO - check', 'TODO- check', 'Song TODO'];
+  const songs = ['TODO DE TI', 'Todo de Ti', 'todo de ti', 'SOBRE TODO', 'Sobre Todo (Live)', 'TODO DE TI (Live)', 'Método: Uno', 'Todo-Poderoso'];
+  for (const title of drafts) assert.match(draft({ title }), /title/, title);
+  for (const title of songs) assert.equal(draft({ title }), '', title);
+  assert.match(draft({ capoLabel: 'Capo TODO' }), /capoLabel/);
   assert.match(draft({ events: [{ c: 'TODO', b: 0, n: 4 }] }), /events\[0\]\.c/);
 });
 
@@ -295,6 +309,45 @@ test('a render whose stills fail publishes nothing, so it can simply be run agai
   assert.deepEqual(fs.readdirSync(qa).sort(), ['early', 'late', 'mid'].map(tag => `${example.id}_${tag}.jpg`));
 });
 
+test('a finished video never replaces another one without --force', () => {
+  const dir = at('publish');
+  fs.mkdirSync(dir);
+  const [made, out] = [path.join(dir, 'made.tmp.mp4'), path.join(dir, 'Song.mp4')];
+  const publish = force => { fs.writeFileSync(made, 'new'); publishVideo(made, out, force); };
+  const files = () => Object.fromEntries(fs.readdirSync(dir).map(f => [f, fs.readFileSync(path.join(dir, f), 'utf8')]));
+  for (const code of [null, 'EPERM', 'EXDEV', 'ENOTSUP']) { // null: this file system has hard links.
+    if (code) mock.method(fs, 'linkSync', () => { throw Object.assign(new Error(code), { code }); });
+    fs.writeFileSync(out, 'theirs');
+    assert.throws(() => publish(false), /Song\.mp4 already exists\. Pass --force/);
+    assert.deepEqual(files(), { 'Song.mp4': 'theirs' }, code);
+    fs.rmSync(out);
+    publish(false);
+    assert.deepEqual(files(), { 'Song.mp4': 'new' }, code);
+    mock.restoreAll();
+  }
+  fs.writeFileSync(out, 'theirs');
+  publish(true);
+  assert.deepEqual(files(), { 'Song.mp4': 'new' });
+});
+
+test('a render that another one overtakes leaves its video and stills alone', () => {
+  const out = at('overtaken');
+  const qa = path.join(out, 'qa', example.id);
+  const bin = at('overtakenbin');
+  fs.mkdirSync(qa, { recursive: true });
+  fs.mkdirSync(bin);
+  const still = path.join(qa, `${example.id}_early.jpg`);
+  fs.writeFileSync(still, 'their still');
+  const real = sh('sh', ['-c', 'command -v ffmpeg']).stdout.trim();
+  // The other render finishes while this one makes its last still.
+  fs.writeFileSync(path.join(bin, 'ffmpeg'), `#!/bin/sh\ncase "$*" in *_late.*) printf theirs > "${path.join(out, example.outputFilename)}";; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const chart = write('overtaken.json', { ...example, durationSec: 1 });
+  fails(sh('node', [path.join(TOOLS, 'render_song.mjs'), chart, '--media', wav, '--out-dir', out], { PATH: `${bin}:${process.env.PATH}` }), /already exists/);
+  assert.equal(fs.readFileSync(path.join(out, example.outputFilename), 'utf8'), 'theirs');
+  assert.equal(fs.readFileSync(still, 'utf8'), 'their still');
+  assert.deepEqual([...leftovers(out), ...leftovers(qa)], []);
+});
+
 test('an interrupted render cleans up after itself', async () => {
   const out = at('interrupted');
   const child = spawn('node', [path.join(TOOLS, 'render_song.mjs'), EXAMPLE, '--media', wav, '--out-dir', out], { stdio: 'ignore' });
@@ -369,18 +422,27 @@ test('push copies one song, and refuses anything risky', () => {
 
 const VIDEOS = 'sdcard/Android/data/com.celestiallemon.tuner/files/videos';
 
-/** A fake phone with these files, whose mv runs `beforeMv` (shell code; $* are mv's arguments) first. */
-function fakePhone(name, files, beforeMv = '') {
+/**
+ * A fake phone with these files; a null is a folder. Its mv and mkdir first run `beforeMv` and `beforeMkdir`: shell code,
+ * in which $* are the command's arguments.
+ */
+function fakePhone(name, files, beforeMv = '', beforeMkdir = '') {
   const phone = at(name);
   const videos = path.join(phone, VIDEOS);
   fs.mkdirSync(videos, { recursive: true });
-  for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(videos, file), text);
-  const real = sh('sh', ['-c', 'command -v mv']).stdout.trim();
+  for (const [file, text] of Object.entries(files)) {
+    if (text === null) fs.mkdirSync(path.join(videos, file));
+    else fs.writeFileSync(path.join(videos, file), text);
+  }
   fs.mkdirSync(path.join(phone, 'bin'));
-  fs.writeFileSync(path.join(phone, 'bin/mv'), `#!/bin/sh\ncd "${videos}"\n${beforeMv}\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  for (const [command, before] of Object.entries({ mv: beforeMv, mkdir: beforeMkdir })) {
+    const real = sh('sh', ['-c', `command -v ${command}`]).stdout.trim();
+    fs.writeFileSync(path.join(phone, 'bin', command), `#!/bin/sh\ncd "${videos}"\n${before}\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  }
   return {
     env: { ADB: path.join(TEST, 'mock_adb.sh'), MOCK_PHONE: phone, PATH: `${phone}/bin:${process.env.PATH}` },
-    files: () => Object.fromEntries(fs.readdirSync(videos).sort().map(f => [f, fs.readFileSync(path.join(videos, f), 'utf8')])),
+    files: () => Object.fromEntries(fs.readdirSync(videos, { recursive: true, withFileTypes: true })
+      .map(f => [path.relative(videos, path.join(f.parentPath, f.name)), f.isDirectory() ? null : fs.readFileSync(path.join(f.parentPath, f.name), 'utf8')])),
   };
 }
 
@@ -409,6 +471,73 @@ test('push leaves the phone as it was if it cannot put both files in place', () 
   ok(sh('node', [path.join(TOOLS, 'playalong.mjs'), 'push', EXAMPLE, rendered, '--force'], phone.env));
   assert.deepEqual(Object.keys(phone.files()).sort(), [video, chart].sort(), 'the backup is gone');
   assert.ok(!Object.values(phone.files()).some(text => text.startsWith('old')));
+});
+
+const LOCK = '.fretwise_push.lock';
+const pushExample = (phone, ...flags) => sh('node', [path.join(TOOLS, 'playalong.mjs'), 'push', EXAMPLE, rendered, ...flags], phone.env);
+
+/** Runs push_videos.sh on a folder that holds `video`. */
+function pushFolder(phone, video, ...flags) {
+  fs.mkdirSync(at('folder'), { recursive: true });
+  fs.writeFileSync(at('folder', video), 'new');
+  return sh('bash', [path.join(REPO, 'scripts/push_videos.sh'), at('folder'), ...flags], phone.env);
+}
+
+test('only one push at a time can put files in place', () => {
+  const video = example.outputFilename;
+  for (const [i, files] of [{}, { [video]: 'old video', 'campfire_cadence.json': 'old chart' }].entries()) {
+    const phone = fakePhone(`locked${i}`, { ...files, [LOCK]: null });
+    for (const push of [pushExample, (...args) => pushFolder(args[0], video, ...args.slice(1))]) {
+      const r = push(phone, ...(i ? ['--force'] : []));
+      fails(r, /Is another push running\?.*\/files\/videos\/\.fretwise_push\.lock/);
+      assert.doesNotMatch(r.out, /published|Copied/);
+      assert.deepEqual(phone.files(), { ...files, [LOCK]: null }, 'nothing changed, and the lock is still theirs');
+    }
+  }
+
+  // The lock is held whenever a file is moved, and released afterwards. `rollback` above checks that for failures.
+  const phone = fakePhone('locking', {}, `[ -d ${LOCK} ] || exit 1`);
+  ok(pushExample(phone));
+  assert.deepEqual(Object.keys(phone.files()).sort(), [video, 'campfire_cadence.json'].sort());
+});
+
+test('a folder where a file should go is never moved, filled or replaced', () => {
+  const video = example.outputFilename;
+  let i = 0;
+  for (const name of [video, 'campfire_cadence.json']) {
+    for (const flags of [[], ['--force']]) {
+      const pushes = name === video ? [pushExample, (phone, ...args) => pushFolder(phone, video, ...args)] : [pushExample];
+      for (const push of pushes) {
+        const old = flags.length && name !== video ? { [video]: 'old video' } : {};
+        // The folder is there from the start, or appears only after the first check.
+        const early = fakePhone(`folder${i++}`, { ...old, [name]: null, [`${name}/theirs.txt`]: 'theirs' });
+        const late = fakePhone(`folder${i++}`, old, '', `case "$*" in *${LOCK}) /bin/mkdir "${name}"; echo theirs > "${name}/theirs.txt";; esac`);
+        for (const [phone, text] of [[early, 'theirs'], [late, 'theirs\n']]) {
+          const r = push(phone, ...flags);
+          fails(r, /is a folder/);
+          assert.doesNotMatch(r.out, /published|Copied/);
+          assert.deepEqual(phone.files(), { ...old, [name]: null, [`${name}/theirs.txt`]: text });
+        }
+      }
+    }
+  }
+});
+
+test("push never touches an earlier run's backup, even with the same process id", () => {
+  const phone = fakePhone('stale', {}, 'case "$*" in *.json.part*) exit 1;; esac');
+  const videos = path.join(at('stale'), VIDEOS);
+  const chart = write('campfire_cadence.json', exportChart(example));
+  // `exec` keeps the process id, so this is the backup that a run with this id would have left behind.
+  const push = (...flags) => sh('sh', ['-c', 'echo precious > "$1/.push-$$.mp4.old"; shift; exec bash "$@"', 'sh', videos,
+    path.join(TOOLS, 'push_song.sh'), '--chart', chart, '--video', rendered, ...flags], phone.env);
+  fails(push(), /could not put/);
+  fails(push('--force'), /could not put/);
+  const left = phone.files();
+  assert.equal(Object.keys(left).length, 2);
+  for (const [name, text] of Object.entries(left)) assert.match(`${name} ${text}`, /^\.push-\d+\.mp4\.old precious\n$/);
+  const tokens = fs.readFileSync(at('stale/calls.log'), 'utf8').match(/\.push-[^.]+(?=\.mp4\.part)/g);
+  assert.equal(new Set(tokens).size, 2);
+  for (const token of tokens) assert.match(token, /^\.push-\d+-\d+-[0-9a-f]{16}$/);
 });
 
 test('push_videos.sh copies a folder, and refuses anything risky', () => {

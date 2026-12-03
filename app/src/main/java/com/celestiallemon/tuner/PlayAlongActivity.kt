@@ -262,8 +262,8 @@ class PlayAlongActivity : ComponentActivity() {
         mediaJob?.cancel()
         mediaJob = lifecycleScope.launch {
             val found = withContext(Dispatchers.IO) {
-                val chart = song.chartId?.let { ChartRepository.loadById(applicationContext, it) }
-                Media(chart, pickedVideo ?: videoLibrary.resolveVideo(song, chart))
+                val loaded = song.chartId?.let { ChartRepository.loadByIdWithSource(applicationContext, it) }
+                Media(loaded?.chart, pickedVideo ?: videoLibrary.resolveVideo(song, loaded?.chart, loaded?.source))
             }
             // Until now, the old video's player kept recording its position.
             if (media != null) savedPositionMs = 0L

@@ -29,7 +29,8 @@ connect_phone() {
   [[ $installed == package:* ]] || die "$pkg is not installed on $serial ($model)"
   echo "Device: $serial ($model), $pkg is installed"
   dest=/sdcard/Android/data/$pkg/files/videos
-  part=.push-$$
+  # Never the same twice, so that a backup an earlier run had to leave behind is never mistaken for this run's.
+  part=.push-$(date +%s)-$$-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 }
 
 # Runs a command on the phone. adb joins its arguments into one shell line, so they're quoted for that shell.
@@ -39,13 +40,14 @@ remote() {
   "$adb" -s "$serial" shell "${line# }" </dev/null | tr -d '\r'
 }
 
-# Stops if any of these names is already on the phone, unless --force was given.
+# Stops if any of these names is already on the phone, unless --force was given. A folder is never replaced.
 check_free() {
   local name found
   for name in "$@"; do
-    found=$(remote sh -c 'if [ -e "$1" ]; then echo yes; else echo no; fi' sh "$dest/$name")
+    found=$(remote sh -c 'if [ -d "$1" ]; then echo folder; elif [ -e "$1" ]; then echo yes; else echo no; fi' sh "$dest/$name")
     case "$found" in
       no) ;;
+      folder) die "$dest/$name is a folder on the phone. Move it away first." ;;
       yes) if $force; then echo "Will replace $name"; else die "$name is already on the phone. Pass --force to replace it."; fi ;;
       *) die "can't check $dest on the phone: $found" ;;
     esac
@@ -62,11 +64,23 @@ copy() {
 
 # Runs on the phone, in one go: if the cable is pulled out halfway, it still finishes. Either both files end up
 # under their final names, or everything is as it was. Nothing is replaced without force, not even a file that
-# appeared after check_free.
+# appeared after check_free. The lock keeps other pushes out meanwhile: mv -n checks first and renames later, and
+# shared storage has no hard links to do both at once.
 publish_script='
 trap "" HUP INT TERM PIPE
 part=$1/$2 force=$3 video=$1/$4 chart=${5:+$1/$5}
 old=$part.mp4.old
+lock=$1/.fretwise_push.lock
+if ! mkdir "$lock"; then
+  echo "could not lock $1. Is another push running? If not, delete the empty folder $lock and try again."
+  exit 1
+fi
+trap "rmdir \"\$lock\"" EXIT
+for file in "$video" ${chart:+"$chart"}; do
+  # mv would put the file inside the folder.
+  if [ -d "$file" ]; then echo "$file is a folder. Nothing was changed."; exit 1; fi
+  if [ "$force" != true ] && [ -e "$file" ]; then echo "$file is already there. Nothing was changed."; exit 1; fi
+done
 put() {
   if [ "$force" = true ]; then mv -f "$1" "$2"; else mv -n "$1" "$2"; fi
   [ ! -e "$1" ] && [ -f "$2" ]

@@ -237,13 +237,15 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     /**
      * Imports new or revised charts from the phone's video folders, then merges every chart into the repertoire:
      * links matching existing songs to their chart metadata, and adds any missing songs to L1.
+     *
+     * The songs are saved before the charts. A song from before [Song.syncedChart] was recorded needs the old chart to
+     * tell what the user changed, so the old chart may only be replaced once those songs are on disk.
      */
     fun importBundledCharts() = runWhenLoaded {
         if (isSyncing) return@runWhenLoaded
         syncJob = viewModelScope.launch {
             val app = getApplication<Application>()
-            val imported = ChartRepository.importExternalCharts(app, videoLibrary.folderUri, _state.value.songs)
-            val charts = withContext(Dispatchers.IO) { ChartRepository.loadAll(app) }
+            val (found, charts, toSave) = ChartRepository.scanExternalCharts(app, videoLibrary.folderUri, _state.value.songs)
             if (charts.isEmpty()) {
                 _messages.send(Message("No play-along songs found"))
                 return@launch
@@ -254,15 +256,20 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
             var linked = 0
             var revised = emptySet<String>()
             // Merge into the state as it is now, so a song ticked off while the files were being read stays ticked.
-            update { s ->
+            updateUnsaved { s ->
                 val merged = mergeBundledCharts(s.songs, charts, now, previous = s.charts)
                 added = merged.added
                 linked = merged.linked
                 revised = merged.revised
                 s.copy(songs = merged.songs, charts = chartsById)
             }
-            val updated = (revised + imported.updated.map { it.id }).size
-            _messages.send(Message(syncSummary(charts.size, added, linked, updated, imported.rejected)))
+            if (!save()) {
+                if (saveBlocked) _messages.send(Message("Couldn't sync, because changes aren't being saved"))
+                return@launch
+            }
+            val unsaved = ChartRepository.saveImported(app, toSave)
+            val updated = (revised + found.updated.map { it.id }).size
+            _messages.send(Message(syncSummary(charts.size, added, linked, updated, unsaved + found.rejected)))
         }
     }
 
@@ -337,26 +344,33 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     /** Applies [change], re-plans the day so the practice set stays valid, and saves. */
     private fun update(change: (RepertoireUiState) -> RepertoireUiState) {
         if (!_state.value.loaded) return
-        _state.update { old ->
-            val new = change(old)
-            new.copy(plan = planDay(new.today, new.songs, new.plan))
-        }
+        updateUnsaved(change)
         persist()
     }
 
+    private fun updateUnsaved(change: (RepertoireUiState) -> RepertoireUiState) = _state.update { old ->
+        val new = change(old)
+        new.copy(plan = planDay(new.today, new.songs, new.plan))
+    }
+
     private fun persist() {
-        viewModelScope.launch(Dispatchers.IO) {
-            writeLock.withLock {
-                // Read the state inside the lock so the last write always holds the newest data.
-                val snapshot = _state.value
-                if (!snapshot.loaded || saveBlocked) return@withLock
-                val data = RepertoireData(songs = snapshot.songs, today = snapshot.plan)
-                try {
-                    writeAtomically(BackupFormat.json.encodeToString(RepertoireData.serializer(), data).toByteArray())
-                } catch (e: Exception) {
-                    // Every save writes the whole repertoire, so the next change retries this one.
-                    _messages.send(Message("Couldn't save your changes. Check the phone's free storage."))
-                }
+        viewModelScope.launch { save() }
+    }
+
+    /** Returns whether the current state is now on disk. */
+    private suspend fun save(): Boolean = withContext(Dispatchers.IO) {
+        writeLock.withLock {
+            // Read the state inside the lock so the last write always holds the newest data.
+            val snapshot = _state.value
+            if (!snapshot.loaded || saveBlocked) return@withLock false
+            val data = RepertoireData(songs = snapshot.songs, today = snapshot.plan)
+            try {
+                writeAtomically(BackupFormat.json.encodeToString(RepertoireData.serializer(), data).toByteArray())
+                true
+            } catch (e: Exception) {
+                // Every save writes the whole repertoire, so the next change retries this one.
+                _messages.send(Message("Couldn't save your changes. Check the phone's free storage."))
+                false
             }
         }
     }
