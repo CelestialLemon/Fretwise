@@ -8,7 +8,7 @@ import path from 'node:path';
 import { after, mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { KNOWN_CHORDS, exportChart, probe, readChart, validateChart } from '../lib.mjs';
-import { publishVideo, withOverlay } from '../render_song.mjs';
+import { publishOutputs, publishVideo, withOverlay } from '../render_song.mjs';
 
 const TEST = path.dirname(fileURLToPath(import.meta.url));
 const TOOLS = path.dirname(TEST);
@@ -328,6 +328,62 @@ test('a finished video never replaces another one without --force', () => {
   fs.writeFileSync(out, 'theirs');
   publish(true);
   assert.deepEqual(files(), { 'Song.mp4': 'new' });
+});
+
+test('a concurrent --force render cannot interleave with an active publish or corrupt its rollback', () => {
+  const dir = at('publish-lock');
+  fs.mkdirSync(dir);
+  const out = path.join(dir, 'Song.mp4');
+  const makePair = (prefix, label) => {
+    const tmpOut = path.join(dir, `${prefix}.tmp.mp4`);
+    const tmpStill = path.join(dir, `${prefix}_early.tmp.jpg`);
+    const fileStill = path.join(dir, 'early.jpg');
+    fs.writeFileSync(tmpOut, `${label}-video`);
+    fs.writeFileSync(tmpStill, `${label}-still`);
+    return { tmpOut, stills: [{ tmp: tmpStill, file: fileStill }], fileStill };
+  };
+
+  // Case 1: While render 1 is between video publish and still rename, a --force render is blocked.
+  const first = makePair('first', 'first');
+  const second = makePair('second', 'second');
+  const realRename = fs.renameSync;
+  let injected = false;
+  mock.method(fs, 'renameSync', (src, dst) => {
+    if (!injected && src === first.stills[0].tmp) {
+      injected = true;
+      assert.throws(() => publishOutputs(second.tmpOut, out, second.stills, true), /Another render is publishing/);
+    }
+    return realRename(src, dst);
+  });
+  try {
+    publishOutputs(first.tmpOut, out, first.stills, false);
+  } finally {
+    mock.restoreAll();
+  }
+  assert.equal(injected, true);
+  assert.equal(fs.readFileSync(out, 'utf8'), 'first-video');
+  assert.equal(fs.readFileSync(first.fileStill, 'utf8'), 'first-still');
+  assert.ok(!fs.existsSync(path.join(dir, '.Song.mp4.publish.lock')));
+
+  // Case 2: If render 1 fails during still rename, rollback removes only render 1's video and releases the lock.
+  fs.rmSync(out);
+  fs.rmSync(first.fileStill);
+  const broken = makePair('broken', 'broken');
+  mock.method(fs, 'renameSync', () => {
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+  });
+  try {
+    assert.throws(() => publishOutputs(broken.tmpOut, out, broken.stills, false), /disk full/);
+  } finally {
+    mock.restoreAll();
+  }
+  assert.ok(!fs.existsSync(out));
+  assert.ok(!fs.existsSync(path.join(dir, '.Song.mp4.publish.lock')));
+  // Subsequent publish succeeds cleanly.
+  const afterFail = makePair('after', 'after');
+  publishOutputs(afterFail.tmpOut, out, afterFail.stills, false);
+  assert.equal(fs.readFileSync(out, 'utf8'), 'after-video');
+  assert.equal(fs.readFileSync(afterFail.fileStill, 'utf8'), 'after-still');
 });
 
 test('a render that another one overtakes leaves its video and stills alone', () => {

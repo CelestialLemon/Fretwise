@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Renders a play-along video: the song's video (or a plain dark canvas for an audio file) with the chord highway on top.
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -221,6 +222,30 @@ export function publishVideo(tmpOut, out, force) {
   }
 }
 
+/** Publishes a finished video and its QA stills under a per-output lock so concurrent renders cannot interleave. */
+export function publishOutputs(tmpOut, out, stills, force) {
+  const lockDir = path.join(path.dirname(out), `.${path.basename(out)}.publish.lock`);
+  try {
+    fs.mkdirSync(lockDir);
+  } catch (e) {
+    if (e.code === 'EEXIST') {
+      throw new UserError(`Another render is publishing ${out}. If none is running, remove ${lockDir}`);
+    }
+    throw e;
+  }
+  try {
+    publishVideo(tmpOut, out, force);
+    try {
+      for (const { tmp, file } of stills) fs.renameSync(tmp, file);
+    } catch (e) {
+      if (!force) fs.rmSync(out, { force: true }); // Safe: we still hold the publish lock.
+      throw e;
+    }
+  } finally {
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  }
+}
+
 export async function renderSong(chartPath, options) {
   const song = readChart(chartPath);
   const { errors } = validateChart(song);
@@ -260,11 +285,12 @@ export async function renderSong(chartPath, options) {
   }
 
   const workDir = fs.mkdtempSync(path.join(tmpRoot, `.playalong-${song.id}-`));
-  const tmpOut = out.replace(/\.mp4$/, `.${process.pid}.tmp.mp4`);
+  const runTag = `${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  const tmpOut = out.replace(/\.mp4$/, `.${runTag}.tmp.mp4`);
   const stills = [['early', 0.16], ['mid', 0.5], ['late', 0.82]].map(([tag, at]) => ({
     at: (song.durationSec * at).toFixed(1),
     file: path.join(qaDir, `${song.id}_${tag}.jpg`),
-    tmp: path.join(qaDir, `${song.id}_${tag}.${process.pid}.tmp.jpg`),
+    tmp: path.join(qaDir, `${song.id}_${tag}.${runTag}.tmp.jpg`),
   }));
   const cleanUp = () => {
     fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5 });
@@ -285,14 +311,7 @@ export async function renderSong(chartPath, options) {
       throw new UserError(`The encoded video is incomplete (${made.durationSec.toFixed(1)}s of ${song.durationSec}s)`);
     }
     for (const { at, tmp } of stills) ffmpeg(['-y', '-ss', at, '-i', tmpOut, '-frames:v', '1', '-update', '1', tmp]);
-    // The video comes first: if another render got there before this one, its stills must stay too.
-    publishVideo(tmpOut, out, options.force);
-    try {
-      for (const { tmp, file } of stills) fs.renameSync(tmp, file);
-    } catch (e) {
-      if (!options.force) fs.rmSync(out); // So that the same command can simply be run again.
-      throw e;
-    }
+    publishOutputs(tmpOut, out, stills, options.force);
   } finally {
     cleanUp();
     for (const signal of SIGNALS) process.off(signal, stayAlive);
