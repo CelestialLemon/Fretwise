@@ -5,10 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.celestiallemon.tuner.playalong.ChartImportResult
 import com.celestiallemon.tuner.playalong.ChartRepository
 import com.celestiallemon.tuner.playalong.SongChart
 import com.celestiallemon.tuner.playalong.VideoLibrary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,7 +35,7 @@ data class RepertoireUiState(
     val plan: DayPlan = DayPlan(LocalDate.now().toString(), emptyMap()),
     /** A parsed backup waiting for the user to confirm it should replace everything. */
     val pendingImport: List<Song>? = null,
-    /** Bundled play-along charts indexed by [SongChart.id]. */
+    /** Bundled and imported play-along charts indexed by [SongChart.id]. */
     val charts: Map<String, SongChart> = emptyMap(),
     /** Display name of the user's selected video folder, if any. */
     val videoFolderName: String? = null,
@@ -68,6 +70,9 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     /** Mutations that arrived before initial disk load completed (e.g. restored activity results). */
     private val pendingMutations = mutableListOf<() -> Unit>()
 
+    private var syncJob: Job? = null
+    internal val isSyncing: Boolean get() = syncJob?.isActive == true
+
     private val _state = MutableStateFlow(RepertoireUiState())
     val state: StateFlow<RepertoireUiState> = _state.asStateFlow()
 
@@ -80,7 +85,7 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     init {
         viewModelScope.launch {
             val (data, charts, seeded) = withContext(Dispatchers.IO) {
-                val bundled = ChartRepository.loadBundled(application)
+                val charts = ChartRepository.loadAll(application)
                 val existed = file.exists()
                 val loaded = try {
                     load()
@@ -95,12 +100,12 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
                     }
                     RepertoireData()
                 }
-                if (!existed && loaded.songs.isEmpty() && bundled.isNotEmpty()) {
+                if (!existed && loaded.songs.isEmpty() && charts.isNotEmpty()) {
                     val base = System.currentTimeMillis()
-                    val seedSongs = bundled.mapIndexed { idx, chart -> chartToSong(chart, base + idx) }
-                    Triple(RepertoireData(songs = seedSongs), bundled, true)
+                    val seedSongs = charts.mapIndexed { idx, chart -> chartToSong(chart, base + idx) }
+                    Triple(RepertoireData(songs = seedSongs), charts, true)
                 } else {
-                    Triple(loaded, bundled, false)
+                    Triple(loaded, charts, false)
                 }
             }
             val today = LocalDate.now()
@@ -231,26 +236,46 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /**
-     * Merges all bundled play-along charts into the repertoire: links matching existing songs to their
-     * chart metadata, and adds any missing songs to L1.
+     * Imports new or revised charts from the phone's video folders, then merges every chart into the repertoire:
+     * links matching existing songs to their chart metadata, and adds any missing songs to L1.
      */
     fun importBundledCharts() = runWhenLoaded {
-        val charts = _state.value.charts.values.sortedBy { it.outputFilename.ifBlank { it.title } }
-        if (charts.isEmpty()) {
-            _messages.trySend(Message("No bundled play-along songs found"))
-            return@runWhenLoaded
+        if (isSyncing) return@runWhenLoaded
+        syncJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val imported = ChartRepository.importExternalCharts(app, videoLibrary.folderUri, _state.value.songs)
+            val charts = withContext(Dispatchers.IO) { ChartRepository.loadAll(app) }
+            if (charts.isEmpty()) {
+                _messages.send(Message("No play-along songs found"))
+                return@launch
+            }
+            val chartsById = charts.associateBy { it.id }
+            val now = System.currentTimeMillis()
+            var added = 0
+            var linked = 0
+            // Merge into the state as it is now, so a song ticked off while the files were being read stays ticked.
+            update { s ->
+                val merged = mergeBundledCharts(s.songs.withRevisedCharts(s.charts, chartsById), charts, now)
+                added = merged.added
+                linked = merged.linked
+                s.copy(songs = merged.songs, charts = chartsById)
+            }
+            _messages.send(Message(syncSummary(charts.size, added, linked, imported)))
         }
-        val merged = mergeBundledCharts(_state.value.songs, charts, System.currentTimeMillis())
-        if (merged.added > 0 || merged.linked > 0) {
-            update { it.copy(songs = merged.songs) }
+    }
+
+    private fun syncSummary(total: Int, added: Int, linked: Int, imported: ChartImportResult): String {
+        val updated = imported.updated.size
+        val changes = listOf("added" to added, "linked" to linked, "updated" to updated).filter { (_, n) -> n > 0 }
+        val summary = if (changes.isEmpty()) {
+            "All $total play-along songs are already in your practice list"
+        } else {
+            changes.joinToString(", ") { (verb, n) -> "$verb $n" }.replaceFirstChar(Char::uppercase) +
+                " play-along ${plural(added + linked + updated)}"
         }
-        val msg = when {
-            merged.added > 0 && merged.linked > 0 -> "Added ${merged.added} and linked ${merged.linked} play-along ${plural(merged.added + merged.linked)}"
-            merged.added > 0 -> "Added ${merged.added} play-along ${plural(merged.added)}"
-            merged.linked > 0 -> "Linked ${merged.linked} ${plural(merged.linked)} to play-along guides"
-            else -> "All ${charts.size} play-along songs are already in your practice list"
-        }
-        _messages.trySend(Message(msg))
+        val first = imported.rejected.firstOrNull() ?: return summary
+        val others = imported.rejected.size - 1
+        return "$summary. Skipped ${first.fileName}: ${first.reason}" + if (others > 0) " (and $others more)" else ""
     }
 
     /** Puts [songId] in today's slot for its level. */

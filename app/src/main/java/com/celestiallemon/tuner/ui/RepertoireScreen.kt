@@ -154,7 +154,7 @@ fun RepertoireScreen(
             val result = snackbar.showSnackbar(
                 message.text,
                 actionLabel = if (message.undo != null) "Undo" else null,
-                duration = SnackbarDuration.Short,
+                duration = if (message.text.length > 80) SnackbarDuration.Long else SnackbarDuration.Short,
             )
             if (result == SnackbarResult.ActionPerformed) message.undo?.invoke()
         }

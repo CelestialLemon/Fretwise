@@ -35,7 +35,7 @@ data class Song(
     val addedAt: Long,
     /** Every day this song was practiced, as ISO dates, ascending, no repeats. */
     val practiced: List<String> = emptyList(),
-    /** Optional id of a bundled play-along chart (matches `assets/charts/<id>.json`). */
+    /** Optional id of a play-along chart, bundled or imported (matches `<id>.json`). */
     val chartId: String? = null,
     /** e.g. "Capo 2" or "No capo". */
     val capoLabel: String = "",
@@ -135,6 +135,23 @@ fun youtubeUrl(song: Song): String {
     if (link.isNotEmpty()) return if ("://" in link) link else "https://$link"
     val query = listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" ")
     return "https://www.youtube.com/results?search_query=" + java.net.URLEncoder.encode(query, "UTF-8")
+}
+
+/**
+ * Carries chart corrections over to the songs linked to them. [old] and [new] are charts by id. A song's value is
+ * replaced only while it still equals the old chart's, so anything the user changed is kept.
+ */
+fun List<Song>.withRevisedCharts(old: Map<String, SongChart>, new: Map<String, SongChart>): List<Song> = map { song ->
+    val before = old[song.chartId]
+    val after = new[song.chartId]
+    if (before == null || after == null || before == after) return@map song
+    song.copy(
+        bpm = if (song.bpm == before.roundedBpm) after.roundedBpm else song.bpm,
+        capoLabel = if (song.capoLabel == before.capoLabel) after.capoLabel else song.capoLabel,
+        keyLabel = if (song.keyLabel == before.keyLabel) after.keyLabel else song.keyLabel,
+        timeSig = if (song.timeSig == before.timeSig) after.timeSig else song.timeSig,
+        chords = if (song.chords == before.uniqueChords()) after.uniqueChords() else song.chords,
+    )
 }
 
 /** Result of merging bundled play-along [SongChart]s into an existing repertoire list. */

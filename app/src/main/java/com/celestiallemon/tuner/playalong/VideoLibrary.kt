@@ -29,7 +29,7 @@ class VideoLibrary(private val context: Context) {
         return runCatching { DocumentFile.fromTreeUri(context, uri)?.name }.getOrNull()
     }
 
-    /** Directory where `scripts/push_videos.sh` pushes play-along videos via `adb`. */
+    /** Directory where `tools/playalong/push_song.sh` and `scripts/push_videos.sh` push play-along videos via `adb`. */
     fun appVideosDir(): File? = context.getExternalFilesDir("videos")
 
     /** Finds a playable video URI for [song] (and optional [chart]), or null if not yet on the device. */

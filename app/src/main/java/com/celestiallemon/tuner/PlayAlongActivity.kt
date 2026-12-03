@@ -151,7 +151,7 @@ class PlayAlongActivity : ComponentActivity() {
         savedSpeed = savedInstanceState?.getFloat(STATE_SPEED, 1.0f) ?: 1.0f
         savedLoopSectionIndex = savedInstanceState?.getInt(STATE_LOOP_SECTION_INDEX, -1) ?: -1
 
-        val chart = ChartRepository.loadBundled(this).firstOrNull { it.id == chartId }
+        val chart = ChartRepository.loadAll(this).firstOrNull { it.id == chartId }
         val videoLibrary = VideoLibrary(this)
         val placeholderSong = Song(
             id = songId,
