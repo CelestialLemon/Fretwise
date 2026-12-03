@@ -28,6 +28,43 @@ export function readChart(file) {
 const isNumber = v => typeof v === 'number' && Number.isFinite(v);
 const isText = v => typeof v === 'string' && v.trim() !== '';
 
+const isList = (v, length) => Array.isArray(v) && (length === undefined || v.length === length);
+const isRecord = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isWhole = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
+/** A short label that can't hold markup. */
+const isToken = (v, pattern) => (typeof v === 'string' || typeof v === 'number') && pattern.test(v);
+
+/** What's wrong with a customChords entry, or null. */
+function chordShapeProblem(shape) {
+  if (!isRecord(shape)) return 'must be an object';
+  const { frets, fingers, baseFret, barre } = shape;
+  if (!isList(frets, 6) || !frets.every(f => f === null || f === 'x' || isWhole(f, -1, 24))) return 'frets must be a list of 6: 0 to 24, -1, "x" or null';
+  if (fingers != null && !(isList(fingers, 6) && fingers.every(f => f === null || isToken(f, /^[0-4T]?$/i)))) {
+    return 'fingers must be a list of 6: 0 to 4, "T" or null';
+  }
+  if (baseFret !== undefined && !isWhole(baseFret, 1, 24)) return 'baseFret must be 1 to 24';
+  if (barre != null && !(isRecord(barre) && isWhole(barre.fret, 1, 24) && isWhole(barre.from, 0, 5) && isWhole(barre.to, barre.from, 5))) {
+    return 'barre needs fret (1 to 24), and from and to (strings 0 to 5)';
+  }
+  return null;
+}
+
+/** What's wrong with a strumPatterns entry, or null. */
+function strumPatternProblem(pattern) {
+  if (!isRecord(pattern)) return 'must be an object';
+  if (!isNumber(pattern.cycleBeats) || pattern.cycleBeats <= 0) return 'cycleBeats must be more than 0';
+  const { slots } = pattern;
+  if (!isList(slots) || !isWhole(slots.length, 1, 32)) return 'slots must be a list of 1 to 32';
+  if (!slots.every(s => ['down', 'up', 'dot'].includes(s?.dir) && isToken(s.lbl ?? '', /^[\w&+. -]{0,6}$/))) {
+    return 'each slot needs dir ("down", "up" or "dot") and a short lbl';
+  }
+  return null;
+}
+
+// What `analyze` leaves in a draft. Not just any "todo", because that's a word in Spanish song titles.
+// The app applies the same rule when it imports a chart (ChartRepository.kt).
+const isTodo = v => typeof v === 'string' && (/\bTODO\b/.test(v) || /^\s*todo\s*([:(]|$)/i.test(v));
+
 /** Returns { errors, warnings, draft } for a parsed chart. `draft` lists what still needs a human check. */
 export function validateChart(chart, { strictChords = false } = {}) {
   const errors = [];
@@ -39,6 +76,7 @@ export function validateChart(chart, { strictChords = false } = {}) {
 
   if (typeof chart.id !== 'string' || !/^[a-z0-9_]+$/.test(chart.id)) errors.push('id must use only a-z, 0-9 and _');
   for (const key of ['title', 'artist']) if (!isText(chart[key])) errors.push(`${key} is missing`);
+  for (const key of ['keyLabel', 'capoLabel']) if (typeof chart[key] !== 'string') errors.push(`${key} must be text`);
   for (const key of ['bpm', 'durationSec']) if (!isNumber(chart[key]) || chart[key] <= 0) errors.push(`${key} must be a positive number`);
   if (!isNumber(chart.bar1StartSec) || chart.bar1StartSec < 0) errors.push('bar1StartSec must be 0 or more');
   if (!Object.hasOwn(BEATS_PER_BAR, chart.timeSig)) errors.push(`timeSig must be one of ${Object.keys(BEATS_PER_BAR).join(', ')}`);
@@ -59,6 +97,9 @@ export function validateChart(chart, { strictChords = false } = {}) {
     if (!isNumber(e?.n) || e.n <= 0) errors.push(`${at}.n must be more than 0`);
     if (previous && e?.b <= previous.b) errors.push(`${at}.b must be later than the event before it`);
     else if (previous && e?.b < previous.b + previous.n - 1e-6) warnings.push(`${at} starts before the event before it ends`);
+    // Kotlin refuses the whole chart if one of these has the wrong type.
+    for (const key of ['section', 'strum']) if (e?.[key] !== undefined && typeof e[key] !== 'string') errors.push(`${at}.${key} must be text`);
+    if (e?.letRing !== undefined && typeof e.letRing !== 'boolean') errors.push(`${at}.letRing must be true or false`);
     previous = e;
   });
   if (events.length && !events.some(e => isText(e?.section))) warnings.push('no event has a section, so the app will show no section chips or looping');
@@ -71,7 +112,19 @@ export function validateChart(chart, { strictChords = false } = {}) {
     });
   }
 
-  const custom = Object.keys(chart.customChords ?? {});
+  if (chart.beatsPerDot !== undefined && !(isNumber(chart.beatsPerDot) && chart.beatsPerDot >= 0.25 && chart.beatsPerDot <= 16)) {
+    errors.push('beatsPerDot must be 0.25 to 16');
+  }
+  for (const [key, problemWith] of [['customChords', chordShapeProblem], ['strumPatterns', strumPatternProblem]]) {
+    if (chart[key] === undefined) continue;
+    if (!isRecord(chart[key])) errors.push(`${key} must be an object`);
+    else for (const [name, entry] of Object.entries(chart[key])) {
+      const problem = problemWith(entry);
+      if (problem) errors.push(`${key}["${name}"]: ${problem}`);
+    }
+  }
+
+  const custom = isRecord(chart.customChords) ? Object.keys(chart.customChords) : [];
   const used = new Set(events.map(e => e?.c).filter(c => isText(c) && c !== 'N.C.'));
   for (const chord of used) {
     if (KNOWN_CHORDS.includes(chord)) continue;
@@ -79,11 +132,11 @@ export function validateChart(chart, { strictChords = false } = {}) {
     else (strictChords ? errors : warnings).push(`${chord} isn't in Fretwise's chord library, so it gets no fretboard diagram`);
   }
 
-  if (chart.capoLabel && !/^(no capo|capo \d+)$/i.test(chart.capoLabel)) warnings.push('capoLabel should be "No capo" or "Capo N"; the app reads the number from it');
+  if (isText(chart.capoLabel) && !/^(no capo|capo \d+)$/i.test(chart.capoLabel)) warnings.push('capoLabel should be "No capo" or "Capo N"; the app reads the number from it');
   if (chart._draft !== undefined) draft.push('remove the "_draft" block once you have checked everything it lists');
   const labels = { title: chart.title, artist: chart.artist, keyLabel: chart.keyLabel, capoLabel: chart.capoLabel };
-  events.forEach((e, i) => { labels[`events[${i}].section`] = e?.section; });
-  for (const [key, value] of Object.entries(labels)) if (/\bTODO\b/.test(value ?? '')) draft.push(`${key} still says TODO`);
+  events.forEach((e, i) => { for (const key of ['c', 'section']) labels[`events[${i}].${key}`] = e?.[key]; });
+  for (const [key, value] of Object.entries(labels)) if (isTodo(value)) draft.push(`${key} still says TODO`);
   return { errors, warnings, draft };
 }
 

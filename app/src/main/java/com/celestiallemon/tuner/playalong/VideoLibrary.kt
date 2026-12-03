@@ -9,10 +9,10 @@ import com.celestiallemon.tuner.repertoire.Song
 import java.io.File
 
 /**
- * Resolves local play-along `.mp4` videos from:
- * 1. A song's individually linked video URI ([Song.videoUri]),
- * 2. The app's external `videos/` folder (`/sdcard/Android/data/<pkg>/files/videos/`),
- * 3. A user-selected Storage Access Framework folder (`OpenDocumentTree`).
+ * Resolves local play-along `.mp4` videos from a song's individually linked video URI ([Song.videoUri]), and otherwise
+ * from two folders, starting with the one the song's chart was imported from:
+ * - a user-selected Storage Access Framework folder (`OpenDocumentTree`),
+ * - the app's external `videos/` folder (`/sdcard/Android/data/<pkg>/files/videos/`).
  */
 class VideoLibrary(private val context: Context) {
     private val prefs = context.getSharedPreferences("playalong", Context.MODE_PRIVATE)
@@ -32,7 +32,10 @@ class VideoLibrary(private val context: Context) {
     /** Directory where `tools/playalong/push_song.sh` and `scripts/push_videos.sh` push play-along videos via `adb`. */
     fun appVideosDir(): File? = context.getExternalFilesDir("videos")
 
-    /** Finds a playable video URI for [song] (and optional [chart]), or null if not yet on the device. */
+    /**
+     * Finds a playable video URI for [song] (and optional [chart]), or null if not yet on the device. This reads
+     * files and asks other apps' storage providers, so don't call it on the main thread.
+     */
     fun resolveVideo(song: Song, chart: SongChart?): Uri? {
         // 1. Direct per-song video URI.
         if (song.videoUri.isNotBlank()) {
@@ -40,32 +43,48 @@ class VideoLibrary(private val context: Context) {
             if (isReadable(uri)) return uri
         }
 
+        // An imported chart and its video were copied to the same folder, so look there first. Otherwise, the picked one.
+        val pickedFirst = listOfNotNull(pickedFolder(), appFolder())
+        val fromAppFolder = chart != null && ChartRepository.sourceOf(context, chart.id) == ChartSource.AppVideos
+        val folders = if (fromAppFolder) pickedFirst.asReversed() else pickedFirst
+
+        // 2. Exact filename match.
         val expectedName = chart?.outputFilename?.takeIf { it.isNotBlank() }
-        val normalizedTitle = normalize(song.title)
-        val normalizedId = chart?.id?.let(::normalize)
-
-        val safRoot = folderUri?.let { treeUri ->
-            runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()?.takeIf { it.canRead() }
-        }
-        val appDir = appVideosDir()?.takeIf { it.isDirectory }
-
-        // 2. Exact filename match in user-picked SAF folder first, then app external videos dir.
         if (expectedName != null) {
-            safRoot?.findFile(expectedName)?.takeIf { it.isFile }?.let { return it.uri }
-            appDir?.let { File(it, expectedName) }?.takeIf { it.isFile }?.let { return Uri.fromFile(it) }
+            folders.firstNotNullOfOrNull { it.find(expectedName) }?.let { return it }
         }
 
-        // 3. Fallback substring match (SAF folder first, then app dir) when no exact filename exists.
-        safRoot?.let { root ->
-            val docs = root.listFiles().filter { it.isFile && (it.name?.endsWith(".mp4", ignoreCase = true) == true) }
-            findMatchingDoc(docs, expectedName, normalizedTitle, normalizedId)?.uri?.let { return it }
+        // 3. Fallback substring match when no exact filename exists.
+        val keys = listOfNotNull(song.title, chart?.id).map(::normalize).filter { it.length >= 3 }
+        return folders.firstNotNullOfOrNull { folder ->
+            val videos = folder.list().filter { (name, _) -> name.endsWith(".mp4", ignoreCase = true) }
+            val match = videos.firstOrNull { (name, _) -> name.equals(expectedName, ignoreCase = true) }
+                ?: videos.firstOrNull { (name, _) ->
+                    val normalized = normalize(name.substringBeforeLast('.'))
+                    keys.any { it in normalized }
+                }
+            match?.second
         }
-        appDir?.let { dir ->
-            val files = dir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".mp4", ignoreCase = true) }
-            findMatchingFile(files, expectedName, normalizedTitle, normalizedId)?.let { return Uri.fromFile(it) }
-        }
+    }
 
-        return null
+    /** A place videos can be. [list] returns the name and URI of every file. */
+    private class Folder(val find: (name: String) -> Uri?, val list: () -> List<Pair<String, Uri>>)
+
+    private fun pickedFolder(): Folder? {
+        val root = folderUri?.let { runCatching { DocumentFile.fromTreeUri(context, it) }.getOrNull() }
+        if (root == null || !root.canRead()) return null
+        return Folder(
+            find = { name -> root.findFile(name)?.takeIf { it.isFile }?.uri },
+            list = { root.listFiles().filter { it.isFile }.map { it.name.orEmpty() to it.uri } },
+        )
+    }
+
+    private fun appFolder(): Folder? {
+        val dir = appVideosDir()?.takeIf { it.isDirectory } ?: return null
+        return Folder(
+            find = { name -> File(dir, name).takeIf { it.isFile }?.let(Uri::fromFile) },
+            list = { dir.listFiles().orEmpty().filter { it.isFile }.map { it.name to Uri.fromFile(it) } },
+        )
     }
 
     private fun isReadable(uri: Uri): Boolean = runCatching {
@@ -75,39 +94,6 @@ class VideoLibrary(private val context: Context) {
             context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } == true
         }
     }.getOrDefault(false)
-
-    private fun findMatchingFile(
-        files: List<File>,
-        expectedName: String?,
-        normalizedTitle: String,
-        normalizedId: String?,
-    ): File? {
-        if (expectedName != null) {
-            files.firstOrNull { it.name.equals(expectedName, ignoreCase = true) }?.let { return it }
-        }
-        return files.firstOrNull { f ->
-            val n = normalize(f.nameWithoutExtension)
-            (normalizedTitle.length >= 3 && normalizedTitle in n) ||
-                (normalizedId != null && normalizedId.length >= 3 && normalizedId in n)
-        }
-    }
-
-    private fun findMatchingDoc(
-        docs: List<DocumentFile>,
-        expectedName: String?,
-        normalizedTitle: String,
-        normalizedId: String?,
-    ): DocumentFile? {
-        if (expectedName != null) {
-            docs.firstOrNull { it.name.equals(expectedName, ignoreCase = true) }?.let { return it }
-        }
-        return docs.firstOrNull { d ->
-            val raw = d.name?.substringBeforeLast('.') ?: return@firstOrNull false
-            val n = normalize(raw)
-            (normalizedTitle.length >= 3 && normalizedTitle in n) ||
-                (normalizedId != null && normalizedId.length >= 3 && normalizedId in n)
-        }
-    }
 
     private fun normalize(text: String): String = text.lowercase().replace(Regex("[^a-z0-9]+"), "")
 

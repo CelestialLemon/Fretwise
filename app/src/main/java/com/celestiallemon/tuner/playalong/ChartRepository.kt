@@ -10,9 +10,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 
 /** A chart file that was found but not imported, and why. */
 data class RejectedChart(val fileName: String, val reason: String)
@@ -24,38 +30,68 @@ data class ChartImportResult(
     val rejected: List<RejectedChart> = emptyList(),
 )
 
+/** The folder a chart was imported from. Its video is looked for there first, because the two were copied together. */
+enum class ChartSource(internal val key: String) {
+    /** The video folder the user picked. */
+    PickedFolder("saf"),
+
+    /** The app's own `files/videos/` folder, where `push_song.sh` copies songs. */
+    AppVideos("app_videos"),
+}
+
 /**
  * Play-along song charts: the ones bundled in `assets/charts/`, plus charts imported from the phone's video
  * folders into `files/charts/` so a new song doesn't need a new APK.
  */
 object ChartRepository {
     private const val CHARTS_DIR = "charts"
-    private const val MAX_CHART_BYTES = 2_000_000L
+    private const val MAX_CHART_BYTES = 2_000_000
+    /** Added to a stored chart, so that a chart and where it came from are always saved together. */
+    private const val SOURCE_KEY = "importedFrom"
     private val idPattern = Regex("^[a-z0-9_]+$")
     private val timeSignatures = setOf("2/4", "3/4", "4/4", "6/8")
+    /** What `playalong.mjs analyze` leaves in a draft. Not just any "todo": that's a word in Spanish song titles. */
+    private val todoMarker = Regex("""\bTODO\b|^\s*(?i:todo)\s*([(:]|$)""")
     private val importLock = Mutex()
 
     fun loadBundled(context: Context): List<SongChart> {
         val files = runCatching { context.assets.list(CHARTS_DIR).orEmpty() }.getOrDefault(emptyArray())
         return files
             .filter { it.endsWith(".json", ignoreCase = true) }
-            .mapNotNull { fileName ->
-                runCatching {
-                    context.assets.open("$CHARTS_DIR/$fileName").bufferedReader().use {
-                        SongChart.decode(it.readText())
-                    }
-                }.getOrNull()
-            }
+            .mapNotNull { loadBundledFile(context, it) }
             .sortedBy { it.outputFilename.ifBlank { it.title } }
     }
+
+    private fun loadBundledFile(context: Context, fileName: String): SongChart? = runCatching {
+        context.assets.open("$CHARTS_DIR/$fileName").bufferedReader().use { SongChart.decode(it.readText()) }
+    }.getOrNull()
 
     /** Charts previously copied into internal storage by [importExternalCharts]. */
     fun loadImported(context: Context): List<SongChart> =
         importedDir(context).listFiles().orEmpty()
             .filter { it.isFile && it.extension == "json" }
-            .mapNotNull { file -> runCatching { SongChart.decode(file.readText()) }.getOrNull() }
-            .filter { validateChart(it) == null }
+            .mapNotNull(::loadImportedFile)
             .sortedBy { it.outputFilename }
+
+    private fun loadImportedFile(file: File): SongChart? =
+        runCatching { SongChart.decode(file.readText()) }.getOrNull()?.takeIf { validateChart(it) == null }
+
+    /** The chart called [chartId], read without parsing all the others. Like [loadAll], it prefers a bundled chart. */
+    fun loadById(context: Context, chartId: String): SongChart? {
+        if (!idPattern.matches(chartId)) return null
+        return (loadBundledFile(context, "$chartId.json") ?: loadImportedFile(importedFile(context, chartId)))
+            ?.takeIf { it.id == chartId }
+    }
+
+    /** Where the imported chart called [chartId] came from, or null if it's bundled, unknown or that wasn't recorded. */
+    fun sourceOf(context: Context, chartId: String): ChartSource? {
+        if (!idPattern.matches(chartId) || loadBundledFile(context, "$chartId.json") != null) return null
+        return runCatching {
+            val stored = SongChart.json.parseToJsonElement(importedFile(context, chartId).readText())
+            val key = stored.jsonObject[SOURCE_KEY]?.jsonPrimitive?.contentOrNull
+            ChartSource.entries.firstOrNull { it.key == key }
+        }.getOrNull()
+    }
 
     /** Bundled charts followed by imported ones. An imported chart can never replace a bundled one. */
     fun loadAll(context: Context): List<SongChart> = (loadBundled(context) + loadImported(context)).distinctBy { it.id }
@@ -82,7 +118,8 @@ object ChartRepository {
     /**
      * Copies valid chart `.json` files from the app's external `videos/` folder and the user's video folder
      * ([videoFolderUri]) into internal storage. Repertoire backups in those folders are ignored. A chart is
-     * rejected if its id belongs to a bundled chart or to a different song; re-importing the same song updates it.
+     * rejected if it's an unfinished draft, or if its id belongs to a bundled chart or to a different song;
+     * re-importing the same song updates it. If both folders hold the same song, the newer copy wins.
      */
     suspend fun importExternalCharts(
         context: Context,
@@ -97,8 +134,9 @@ object ChartRepository {
             val rejected = mutableListOf<RejectedChart>()
             val seen = mutableSetOf<String>()
 
-            // Newest first, so if both folders hold a copy of the same song, the latest edit wins.
-            for (file in externalChartFiles(context, videoFolderUri).sortedByDescending { it.modified }) {
+            // The first copy of a song wins. Some providers don't know when a file was modified; those sort last.
+            val newestFirst = compareByDescending<ExternalFile> { it.modified }.thenBy { it.source }.thenBy { it.name }
+            for (file in externalChartFiles(context, videoFolderUri).sortedWith(newestFirst)) {
                 try {
                     val chart = parse(file) ?: continue
                     val previous = known[chart.id]
@@ -117,10 +155,17 @@ object ChartRepository {
                         rejected += RejectedChart(file.name, problem)
                         continue
                     }
-                    if (!seen.add(chart.id) || chart == previous) continue
-                    save(context, chart)
+                    if (!seen.add(chart.id)) continue
+                    if (chart == previous) {
+                        // Same chart, but the other folder now has the newer copy of the pair.
+                        if (sourceOf(context, chart.id) != file.source) save(context, chart, file.source)
+                        continue
+                    }
+                    save(context, chart, file.source)
                     known[chart.id] = chart
                     if (previous == null) added += chart else updated += chart
+                } catch (e: NotAChart) {
+                    rejected += RejectedChart(file.name, e.reason)
                 } catch (e: IOException) {
                     rejected += RejectedChart(file.name, "couldn't be read or saved")
                 } catch (e: SecurityException) {
@@ -133,21 +178,23 @@ object ChartRepository {
         }
     }
 
-    private class ExternalFile(val name: String, val modified: Long, val size: Long, val read: () -> String)
+    private class NotAChart(val reason: String) : Exception(reason)
+
+    /** [modified] is 0 if unknown. */
+    private class ExternalFile(val name: String, val modified: Long, val source: ChartSource, val open: () -> InputStream)
 
     private fun externalChartFiles(context: Context, videoFolderUri: Uri?): List<ExternalFile> {
         val pushed = context.getExternalFilesDir("videos")?.listFiles().orEmpty()
             .filter { it.isFile && it.name.endsWith(".json", ignoreCase = true) }
-            .map { ExternalFile(it.name, it.lastModified(), it.length(), it::readText) }
+            .map { ExternalFile(it.name, it.lastModified(), ChartSource.AppVideos, it::inputStream) }
         val picked = videoFolderUri?.let { uri ->
             // The folder may have been deleted or its permission revoked since it was picked.
             runCatching {
                 DocumentFile.fromTreeUri(context, uri)?.listFiles().orEmpty()
                     .filter { it.name?.endsWith(".json", ignoreCase = true) == true && it.isFile }
                     .map { doc ->
-                        ExternalFile(doc.name.orEmpty(), doc.lastModified(), doc.length()) {
-                            val stream = context.contentResolver.openInputStream(doc.uri) ?: throw IOException("Can't open ${doc.name}")
-                            stream.bufferedReader().use { it.readText() }
+                        ExternalFile(doc.name.orEmpty(), doc.lastModified(), ChartSource.PickedFolder) {
+                            context.contentResolver.openInputStream(doc.uri) ?: throw IOException("Can't open ${doc.name}")
                         }
                     }
             }.getOrDefault(emptyList())
@@ -157,10 +204,26 @@ object ChartRepository {
 
     /** Returns null for repertoire backups, which often live in the same folder. */
     private fun parse(file: ExternalFile): SongChart? {
-        require(file.size <= MAX_CHART_BYTES) { "Too large to be a chart" }
-        val root = SongChart.json.parseToJsonElement(file.read())
+        if (file.name.endsWith(".draft.json", ignoreCase = true)) throw NotAChart("it's still a draft")
+        val root = SongChart.json.parseToJsonElement(file.open().use(::readCapped))
         if (root is JsonObject && root["songs"] is JsonArray && "events" !in root) return null
-        return SongChart.json.decodeFromJsonElement(SongChart.serializer(), root)
+        if (root is JsonObject && "_draft" in root) throw NotAChart("it's still a draft")
+        val chart = SongChart.json.decodeFromJsonElement(SongChart.serializer(), root)
+        val labels = listOf(chart.title, chart.artist, chart.keyLabel, chart.capoLabel) + chart.events.flatMap { listOf(it.c, it.section) }
+        if (labels.any { it != null && todoMarker.containsMatchIn(it) }) throw NotAChart("it still has a TODO in it")
+        return chart
+    }
+
+    /** Reads at most [MAX_CHART_BYTES]. The reported file size can't be relied on: it may be unknown, or still growing. */
+    private fun readCapped(stream: InputStream): String {
+        val bytes = ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val n = stream.read(buffer, 0, minOf(buffer.size, MAX_CHART_BYTES + 1 - bytes.size()))
+            if (n < 0) return bytes.toByteArray().decodeToString()
+            bytes.write(buffer, 0, n)
+            if (bytes.size() > MAX_CHART_BYTES) throw NotAChart("too large to be a chart")
+        }
     }
 
     private fun sameSong(title: String, artist: String, chart: SongChart): Boolean {
@@ -171,15 +234,19 @@ object ChartRepository {
 
     private fun importedDir(context: Context) = File(context.filesDir, CHARTS_DIR)
 
+    private fun importedFile(context: Context, chartId: String) = File(importedDir(context), "$chartId.json")
+
     /** Writes a temp file and renames it into place, so a chart on disk is always complete. */
-    private fun save(context: Context, chart: SongChart) {
+    private fun save(context: Context, chart: SongChart, source: ChartSource) {
+        val fields = SongChart.json.encodeToJsonElement(SongChart.serializer(), chart).jsonObject
+        val stored = JsonObject(fields + (SOURCE_KEY to JsonPrimitive(source.key)))
         val dir = importedDir(context).apply { mkdirs() }
         val temp = File(dir, "${chart.id}.json.tmp")
         FileOutputStream(temp).use { out ->
-            out.write(SongChart.json.encodeToString(SongChart.serializer(), chart).toByteArray())
+            out.write(stored.toString().toByteArray())
             out.fd.sync()
         }
-        if (!temp.renameTo(File(dir, "${chart.id}.json"))) {
+        if (!temp.renameTo(importedFile(context, chart.id))) {
             temp.delete()
             throw IOException("Couldn't save ${chart.id}")
         }

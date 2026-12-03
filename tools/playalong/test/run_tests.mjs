@@ -8,6 +8,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { KNOWN_CHORDS, exportChart, probe, readChart, validateChart } from '../lib.mjs';
+import { withOverlay } from '../render_song.mjs';
 
 const TEST = path.dirname(fileURLToPath(import.meta.url));
 const TOOLS = path.dirname(TEST);
@@ -62,6 +63,14 @@ test('dsp_bar_audit finds the chords and transposes them for a capo', () => {
   assert.match(text, /not a transcription/);
 });
 
+test('dsp_bar_audit refuses numbers that are not finite', () => {
+  const audit = (...args) => sh(PYTHON, [path.join(TOOLS, 'dsp_bar_audit.py'), '--wav', wav, ...args]);
+  for (const bad of ['nan', 'inf', '-inf', 'soon']) {
+    fails(audit('--bpm=120', `--phase=${bad}`), /--phase: must be a finite number/);
+    fails(audit(`--bpm=${bad}`, '--phase=2'), /--bpm: must be a finite number/);
+  }
+});
+
 test('analyze writes a draft that must be reviewed before it can be used', () => {
   const work = at('analyze');
   ok(cli('analyze', wav, '--workdir', work, '--title', 'Çampfire: Take 2', '--artist', 'Me'));
@@ -96,6 +105,21 @@ test('validate rejects broken charts', () => {
     [{ events: [{ c: 'G', b: 0, n: 0 }] }, /events\[0\]\.n/],
     [{ events: [null] }, /events\[0\]\.c/],
     [{ beatPoints: [{ t: 0, b: 0 }, { t: 2, b: 4 }, { t: 1, b: 8 }] }, /beatPoints\[2\]/],
+    // Wrong types that Android would refuse.
+    [{ title: 7 }, /title/],
+    [{ keyLabel: 7 }, /keyLabel/],
+    [{ capoLabel: null }, /capoLabel/],
+    [{ bpm: '120' }, /bpm/],
+    [{ events: [{ c: 7, b: 0, n: 4 }] }, /events\[0\]\.c/],
+    [{ events: [{ c: 'G', b: '0', n: 4 }] }, /events\[0\]\.b/],
+    [{ events: [{ c: 'G', b: 0, n: 4, letRing: 'yes' }] }, /events\[0\]\.letRing/],
+    [{ events: [{ c: 'G', b: 0, n: 4, letRing: null }] }, /events\[0\]\.letRing/],
+    [{ events: [{ c: 'G', b: 0, n: 4, section: 1 }] }, /events\[0\]\.section/],
+    [{ events: [{ c: 'G', b: 0, n: 4, strum: ['ring'] }] }, /events\[0\]\.strum/],
+    [{ beatPoints: null }, /beatPoints/],
+    [{ beatPoints: [{ t: '0', b: 0 }] }, /beatPoints\[0\]/],
+    // Values that would hang the renderer.
+    ...[-1, 0, 0.1, 17, '1', null].map(beatsPerDot => [{ beatsPerDot }, /beatsPerDot/]),
     ...['../x.mp4', 'a/b.mp4', 'a\\b.mp4', 'x.mkv', '.mp4', 'what?.mp4', ''].map(f => [{ outputFilename: f }, /outputFilename/]),
   ];
   for (const [change, pattern] of broken) {
@@ -103,6 +127,98 @@ test('validate rejects broken charts', () => {
   }
   fails(cli('validate', write('evil.json', { ...example, id: '../evil' })), /id must/);
   fails(cli('validate', write('malformed.json', '{')), /Can't read chart/);
+  const ringing = write('ringing.json', { ...example, events: [{ ...example.events[0], letRing: 'yes' }] });
+  fails(cli('validate', ringing), /letRing/);
+  fails(cli('export-chart', ringing, '--out', at('never.json')), /letRing/);
+  assert.ok(!fs.existsSync(at('never.json')));
+});
+
+test('drafts are recognized, but "todo" is also a word in song titles', () => {
+  const draft = change => validateChart({ ...example, ...change }).draft.join('\n');
+  for (const title of ['TODO', 'todo', 'Todo: name it', 'TODO (maybe)', 'Song TODO']) assert.match(draft({ title }), /title/, title);
+  for (const title of ['Todo de Ti', 'Método']) assert.equal(draft({ title }), '');
+  assert.match(draft({ events: [{ c: 'TODO', b: 0, n: 4 }] }), /events\[0\]\.c/);
+});
+
+const EVIL = '<img src=x onerror="window.hacked=1">';
+
+test('validate rejects markup and nonsense in customChords and strumPatterns', () => {
+  const frets = ['x', 3, 2, 0, -1, null];
+  const slots = [{ dir: 'down', lbl: '1' }, { dir: 'dot', lbl: '&' }, { dir: 'up' }];
+  const check = change => validateChart({ ...example, ...change }).errors.join('\n');
+  for (const fingers of [undefined, null, [0, 3, 2, '', 't', null]]) assert.equal(check({ customChords: { Cx: { frets, fingers } } }), '');
+  assert.equal(check({ customChords: { Cx: { frets, baseFret: 4, barre: { fret: 4, from: 0, to: 5 } } }, strumPatterns: { mine: { cycleBeats: 4, slots } } }), '');
+
+  const badShapes = [
+    null, [], {}, { frets: 'x32010' }, { frets: [0, 0, 0] }, { frets: [EVIL, 3, 2, 0, 1, 0] }, { frets: [25, 3, 2, 0, 1, 0] }, { frets: [1.5, 3, 2, 0, 1, 0] },
+    ...[[EVIL, 3, 2, 0, 1, 0], [5, 3, 2, 0, 1, 0], [['1'], 3, 2, 0, 1, 0], [1], 'T'].map(fingers => ({ frets, fingers })),
+    ...[EVIL, '4', 0, null].map(baseFret => ({ frets, baseFret })),
+    ...[EVIL, { fret: EVIL, from: 0, to: 5 }, { fret: 1, from: 0, to: 6 }, { fret: 1, from: 3, to: 1 }].map(barre => ({ frets, barre })),
+  ];
+  for (const shape of badShapes) assert.match(check({ customChords: { Cx: shape } }), /customChords\["Cx"\]/, JSON.stringify(shape));
+  const badPatterns = [
+    null, { slots }, { cycleBeats: 0, slots }, { cycleBeats: 4 }, { cycleBeats: 4, slots: [] }, { cycleBeats: 4, slots: [null] },
+    { cycleBeats: 4, slots: [{ dir: EVIL }] }, { cycleBeats: 4, slots: [{ dir: 'up', lbl: EVIL }] },
+  ];
+  for (const pattern of badPatterns) assert.match(check({ strumPatterns: { mine: pattern } }), /strumPatterns\["mine"\]/, JSON.stringify(pattern));
+  for (const key of ['customChords', 'strumPatterns']) assert.match(check({ [key]: [] }), new RegExp(`${key} must be`));
+  fails(cli('validate', write('hacked.json', { ...example, customChords: { G: { frets, fingers: [EVIL, 0, 0, 0, 0, 0] } } })), /fingers/);
+});
+
+test('the overlay shows markup as text, even if it was never validated', async () => {
+  const hostile = {
+    ...example, title: EVIL, artist: EVIL, keyLabel: EVIL, capoLabel: EVIL, bpm: 120, ppb: EVIL, beatsPerDot: EVIL, timeSig: EVIL,
+    events: [
+      { c: 'G', b: 0, n: 4, section: EVIL, strum: 'mine' }, { c: EVIL, b: 4, n: 4, strum: EVIL }, { c: 'Am', b: 8, n: 4 },
+      { c: 'constructor', b: 12, n: 4, strum: 'constructor' },
+    ],
+    customChords: {
+      G: { frets: [3, 3, 3, 3, 3, 3], fingers: Array(6).fill(EVIL), baseFret: EVIL, barre: { fret: EVIL, from: EVIL, to: EVIL } },
+      [EVIL]: { frets: [1, EVIL, 1, 1, 1, 1], fingers: ['<', '"', "'", '&', 'T', 1] },
+      Am: { frets: EVIL },
+    },
+    strumPatterns: { mine: { cycleBeats: 4, slots: [{ dir: EVIL, lbl: EVIL }] } },
+    lyrics: [{ startSec: 0, endSec: 60, text: EVIL }, { startSec: 60, endSec: 61, text: EVIL }],
+  };
+  await withOverlay(hostile, async evaluate => {
+    for (const sec of [0.5, 2.5, 4.5, 6.5, 8.5]) {
+      await evaluate(`window.renderAtTime(${sec})`);
+      assert.equal(await evaluate('document.querySelectorAll("img, [onerror], .ui script").length'), 0, `at ${sec}s`);
+    }
+    await evaluate('window.renderAtTime(2.5)');
+    assert.ok((await evaluate('document.getElementById("diagram").textContent')).startsWith('<i'), 'the fingers are shown as text');
+    assert.match(await evaluate('document.getElementById("lyrics").textContent'), /^<img src=x/);
+    await new Promise(r => setTimeout(r, 200)); // An injected image would have failed to load by now.
+    assert.equal(await evaluate('typeof window.hacked'), 'undefined');
+  });
+});
+
+test('the overlay survives a bad beatsPerDot, and a stuck page is an error', async () => {
+  await withOverlay(example, async evaluate => {
+    for (const change of ['beatsPerDot: -1', 'beatsPerDot: 0', 'beatsPerDot: NaN', 'beatsPerDot: 1e-9', 'events: [{ c: "G", b: 0, n: 1e12 }]']) {
+      await evaluate(`window.loadSong({ ...${JSON.stringify(example)}, ${change} }); window.renderAtTime(2.5)`);
+      const dots = await evaluate('document.querySelectorAll(".seg.active .beat").length');
+      assert.ok(dots > 0 && dots <= 256, `${change}: ${dots} dots`);
+    }
+    await assert.rejects(evaluate('new Promise(() => {})'), /did not answer Runtime\.evaluate within 5s/);
+  }, 5000);
+});
+
+test('the count-in lasts one bar of the song', async () => {
+  await withOverlay(example, async evaluate => {
+    for (const [timeSig, beats] of Object.entries({ '2/4': 2, '3/4': 3, '4/4': 4, '6/8': 6 })) {
+      // One beat per second, and bar 1 starts after 10 seconds.
+      await evaluate(`window.loadSong(${JSON.stringify({ ...example, timeSig, bpm: 60, bar1StartSec: 10 })})`);
+      const dots = async beat => {
+        await evaluate(`window.renderAtTime(${10 + beat})`);
+        return evaluate('[...document.querySelectorAll("#strum .b")].map(b => b.classList.contains("on") ? "X" : "-").join("")');
+      };
+      assert.equal(await dots(-beats - 0.1), '', `${timeSig}: nothing before the count-in`);
+      for (let k = 0; k < beats; k++) {
+        assert.equal(await dots(k - beats), '-'.repeat(k) + 'X' + '-'.repeat(beats - 1 - k), `${timeSig}: beat ${k - beats}`);
+      }
+    }
+  });
 });
 
 test('validate warns about chords without a diagram', () => {
@@ -153,6 +269,30 @@ test('render refuses bad ids, existing videos, short media and broken media, and
     { PATH: `${bin}:${process.env.PATH}` }), /exit code 7[\s\S]*encoder exploded/);
   assert.equal(fs.readFileSync(existing, 'utf8'), 'precious');
   assert.deepEqual(leftovers(out), []);
+});
+
+test('a render whose stills fail publishes nothing, so it can simply be run again', () => {
+  const out = at('stills');
+  const chart = write('second.json', { ...example, durationSec: 1 });
+  const render = (args, env) => sh('node', [path.join(TOOLS, 'render_song.mjs'), chart, '--media', wav, '--out-dir', out, ...args], env);
+  fails(render(['--qa-dir', write('not-a-folder', '')]), /Can't write to .*not-a-folder/);
+  assert.deepEqual(fs.readdirSync(out), [], 'it fails before rendering');
+
+  const bin = at('stillsbin');
+  fs.mkdirSync(bin);
+  const real = sh('sh', ['-c', 'command -v ffmpeg']).stdout.trim();
+  fs.writeFileSync(path.join(bin, 'ffmpeg'), `#!/bin/sh\ncase "$*" in *_mid.*) echo "no still" >&2; exit 7;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const qa = path.join(out, 'qa', example.id);
+  fs.mkdirSync(qa, { recursive: true });
+  fs.writeFileSync(path.join(qa, `${example.id}_early.jpg`), 'old still');
+  fails(render([], { PATH: `${bin}:${process.env.PATH}` }), /no still/);
+  assert.deepEqual(fs.readdirSync(out), ['qa']);
+  assert.deepEqual(fs.readdirSync(qa), [`${example.id}_early.jpg`]);
+  assert.equal(fs.readFileSync(path.join(qa, `${example.id}_early.jpg`), 'utf8'), 'old still');
+
+  ok(render([]));
+  assert.ok(fs.existsSync(path.join(out, example.outputFilename)));
+  assert.deepEqual(fs.readdirSync(qa).sort(), ['early', 'late', 'mid'].map(tag => `${example.id}_${tag}.jpg`));
 });
 
 test('an interrupted render cleans up after itself', async () => {
@@ -208,7 +348,7 @@ test('push copies one song, and refuses anything risky', () => {
   fails(push([], two), /several devices/);
   fails(push(['--serial', 'PIX'], two), /not connected/);
   fails(push([], { MOCK_NO_APP: '1' }), /not installed/);
-  assert.match(ok(push(['--dry-run', '--serial', 'PIXEL'], two)).out, /Dry run/);
+  assert.match(ok(push(['--dry-run', '--serial', 'PIXEL'], two)).out, /Dry run[\s\S]*build that can import charts/);
   fails(push([], { MOCK_TRUNCATE: '1' }), /not copied completely/);
   assert.deepEqual(fs.existsSync(videos) ? fs.readdirSync(videos) : [], []);
 
@@ -225,6 +365,83 @@ test('push copies one song, and refuses anything risky', () => {
   const direct = chart => sh('bash', [path.join(TOOLS, 'push_song.sh'), '--chart', chart, '--video', rendered, '--dry-run'], env);
   fails(direct(write('wrong_name.json', exportChart(example))), /must be named/);
   fails(direct(write('campfire_cadence.json', { ...example, lyrics: [] })), /export-chart/);
+});
+
+const VIDEOS = 'sdcard/Android/data/com.celestiallemon.tuner/files/videos';
+
+/** A fake phone with these files, whose mv runs `beforeMv` (shell code; $* are mv's arguments) first. */
+function fakePhone(name, files, beforeMv = '') {
+  const phone = at(name);
+  const videos = path.join(phone, VIDEOS);
+  fs.mkdirSync(videos, { recursive: true });
+  for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(videos, file), text);
+  const real = sh('sh', ['-c', 'command -v mv']).stdout.trim();
+  fs.mkdirSync(path.join(phone, 'bin'));
+  fs.writeFileSync(path.join(phone, 'bin/mv'), `#!/bin/sh\ncd "${videos}"\n${beforeMv}\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  return {
+    env: { ADB: path.join(TEST, 'mock_adb.sh'), MOCK_PHONE: phone, PATH: `${phone}/bin:${process.env.PATH}` },
+    files: () => Object.fromEntries(fs.readdirSync(videos).sort().map(f => [f, fs.readFileSync(path.join(videos, f), 'utf8')])),
+  };
+}
+
+test('push leaves the phone as it was if it cannot put both files in place', () => {
+  const video = example.outputFilename;
+  const chart = 'campfire_cadence.json';
+  const old = { [video]: 'old video', [chart]: 'old chart' };
+  const failOn = pattern => `case "$*" in ${pattern}) echo "mv: no" >&2; exit 1;; esac`;
+  // What's on the phone, what happens when a file is moved into place, and what's there afterwards.
+  const cases = {
+    'a video appears just before': [{}, `case "$*" in *.mp4.part*) echo theirs > "${video}";; esac`, [], { [video]: 'theirs\n' }],
+    'a chart appears just before': [{}, `case "$*" in *.json.part*) echo theirs > ${chart};; esac`, [], { [chart]: 'theirs\n' }],
+    'the chart fails': [{}, failOn('*.json.part*'), [], {}],
+    'the chart fails, replacing both': [old, failOn('*.json.part*'), ['--force'], old],
+    'the chart fails, replacing nothing': [{}, failOn('*.json.part*'), ['--force'], {}],
+    'the video fails, replacing both': [old, failOn('*.mp4.part*'), ['--force'], old],
+    'the old video cannot be set aside': [old, failOn('*.mp4.old*'), ['--force'], old],
+  };
+  Object.entries(cases).forEach(([name, [before, beforeMv, flags, after]], i) => {
+    const phone = fakePhone(`rollback${i}`, before, beforeMv);
+    fails(sh('node', [path.join(TOOLS, 'playalong.mjs'), 'push', EXAMPLE, rendered, ...flags], phone.env), /could not put/);
+    assert.deepEqual(phone.files(), after, name);
+  });
+
+  const phone = fakePhone('replaced', old);
+  ok(sh('node', [path.join(TOOLS, 'playalong.mjs'), 'push', EXAMPLE, rendered, '--force'], phone.env));
+  assert.deepEqual(Object.keys(phone.files()).sort(), [video, chart].sort(), 'the backup is gone');
+  assert.ok(!Object.values(phone.files()).some(text => text.startsWith('old')));
+});
+
+test('push_videos.sh copies a folder, and refuses anything risky', () => {
+  // A copy of the repository with a guitar-playalong folder next to it, which must never be read by default.
+  for (const f of ['scripts/push_videos.sh', 'tools/playalong/adb_lib.sh']) {
+    fs.mkdirSync(path.dirname(at('checkout', f)), { recursive: true });
+    fs.copyFileSync(path.join(REPO, f), at('checkout', f));
+  }
+  fs.mkdirSync(at('guitar-playalong/output'), { recursive: true });
+  fs.writeFileSync(at('guitar-playalong/output/Private.mp4'), 'private');
+  const phone = fakePhone('bulk', { 'One.mp4': 'old' });
+  const push = (args, env = {}) => sh('bash', [at('checkout/scripts/push_videos.sh'), ...args], { ...phone.env, FRETWISE_PLAYALONG_HOME: at('bulkhome'), ...env });
+
+  fails(push([]), /Usage:[\s\S]*folder not found: .*bulkhome\/output/);
+  fails(push([], { FRETWISE_PLAYALONG_HOME: '', HOME: at('bulkhome') }), /not found: .*\.local\/share\/fretwise-playalong\/output/);
+  fs.mkdirSync(at('bulkhome/output'), { recursive: true });
+  fails(push([]), /no \.mp4 files/);
+  assert.ok(!fs.existsSync(at('bulk/calls.log')), 'the phone was never contacted');
+
+  for (const f of ['One.mp4', "Two's (Play-Along).mp4"]) fs.writeFileSync(at('bulkhome/output', f), 'new');
+  fs.writeFileSync(at('bulkhome/output/notes.txt'), 'not a video');
+  fails(push([], { MOCK_DEVICES: 'OTHER\\tdevice\\nPIXEL\\tdevice\\n' }), /several devices/);
+  fails(push([], { MOCK_DEVICES: 'PIXEL\\tunauthorized\\n' }), /unauthorized/);
+  fails(push(['--serial', 'OTHER']), /not connected/);
+  fails(push([], { MOCK_NO_APP: '1' }), /not installed/);
+  fails(push(['--package', 'a;b']), /not a package name/);
+  fails(push(['--bogus']), /unknown option/);
+  for (const args of [[], ['--dry-run']]) fails(push(args), /One\.mp4 is already on the phone/);
+  assert.match(ok(push(['--dry-run', '--force'])).out, /Dry run[\s\S]*Two's/);
+  assert.deepEqual(phone.files(), { 'One.mp4': 'old' });
+
+  ok(push(['--force', '--serial', 'PIXEL']));
+  assert.deepEqual(phone.files(), { 'One.mp4': 'new', "Two's (Play-Along).mp4": 'new' });
 });
 
 test('--check-apk compares signing certificates', () => {

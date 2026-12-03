@@ -5,8 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.celestiallemon.tuner.playalong.ChartImportResult
 import com.celestiallemon.tuner.playalong.ChartRepository
+import com.celestiallemon.tuner.playalong.RejectedChart
 import com.celestiallemon.tuner.playalong.SongChart
 import com.celestiallemon.tuner.playalong.VideoLibrary
 import kotlinx.coroutines.Dispatchers
@@ -101,8 +101,7 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
                     RepertoireData()
                 }
                 if (!existed && loaded.songs.isEmpty() && charts.isNotEmpty()) {
-                    val base = System.currentTimeMillis()
-                    val seedSongs = charts.mapIndexed { idx, chart -> chartToSong(chart, base + idx) }
+                    val seedSongs = mergeBundledCharts(emptyList(), charts, System.currentTimeMillis()).songs
                     Triple(RepertoireData(songs = seedSongs), charts, true)
                 } else {
                     Triple(loaded, charts, false)
@@ -253,19 +252,21 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
             val now = System.currentTimeMillis()
             var added = 0
             var linked = 0
+            var revised = emptySet<String>()
             // Merge into the state as it is now, so a song ticked off while the files were being read stays ticked.
             update { s ->
-                val merged = mergeBundledCharts(s.songs.withRevisedCharts(s.charts, chartsById), charts, now)
+                val merged = mergeBundledCharts(s.songs, charts, now, previous = s.charts)
                 added = merged.added
                 linked = merged.linked
+                revised = merged.revised
                 s.copy(songs = merged.songs, charts = chartsById)
             }
-            _messages.send(Message(syncSummary(charts.size, added, linked, imported)))
+            val updated = (revised + imported.updated.map { it.id }).size
+            _messages.send(Message(syncSummary(charts.size, added, linked, updated, imported.rejected)))
         }
     }
 
-    private fun syncSummary(total: Int, added: Int, linked: Int, imported: ChartImportResult): String {
-        val updated = imported.updated.size
+    private fun syncSummary(total: Int, added: Int, linked: Int, updated: Int, rejected: List<RejectedChart>): String {
         val changes = listOf("added" to added, "linked" to linked, "updated" to updated).filter { (_, n) -> n > 0 }
         val summary = if (changes.isEmpty()) {
             "All $total play-along songs are already in your practice list"
@@ -273,8 +274,8 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
             changes.joinToString(", ") { (verb, n) -> "$verb $n" }.replaceFirstChar(Char::uppercase) +
                 " play-along ${plural(added + linked + updated)}"
         }
-        val first = imported.rejected.firstOrNull() ?: return summary
-        val others = imported.rejected.size - 1
+        val first = rejected.firstOrNull() ?: return summary
+        val others = rejected.size - 1
         return "$summary. Skipped ${first.fileName}: ${first.reason}" + if (others > 0) " (and $others more)" else ""
     }
 
@@ -382,21 +383,6 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
         val data = BackupFormat.json.decodeFromString(RepertoireData.serializer(), file.readBytes().decodeToString())
         return data.copy(songs = data.songs.map(BackupFormat::normalized))
     }
-
-    private fun chartToSong(chart: SongChart, timestamp: Long): Song = Song(
-        id = "chart-${chart.id}",
-        title = chart.title,
-        artist = chart.artist,
-        bpm = chart.roundedBpm,
-        level = Level.L1,
-        levelSince = timestamp,
-        addedAt = timestamp,
-        chartId = chart.id,
-        capoLabel = chart.capoLabel,
-        keyLabel = chart.keyLabel,
-        timeSig = chart.timeSig,
-        chords = chart.uniqueChords(),
-    )
 
     private fun plural(n: Int) = if (n == 1) "song" else "songs"
 }

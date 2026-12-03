@@ -2,6 +2,7 @@
 // Renders a play-along video: the song's video (or a plain dark canvas for an audio file) with the chord highway on top.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -25,12 +26,13 @@ export const RENDER_OPTIONS = {
   force: { type: 'boolean', default: false },
 };
 
-/** Talks to Chromium over the DevTools protocol. */
+/** Talks to Chromium over the DevTools protocol. A request it doesn't answer within `timeoutMs` fails. */
 class CDPClient {
   #id = 0;
   #pending = new Map();
 
-  constructor(wsUrl) {
+  constructor(wsUrl, timeoutMs = 30_000) {
+    this.timeoutMs = timeoutMs;
     this.ws = new WebSocket(wsUrl);
     this.ready = new Promise((resolve, reject) => {
       this.ws.addEventListener('open', resolve);
@@ -55,7 +57,12 @@ class CDPClient {
     if (this.ws.readyState !== WebSocket.OPEN) throw new UserError('Chromium quit before all frames were rendered');
     return new Promise((resolve, reject) => {
       const id = ++this.#id;
-      this.#pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        reject(new UserError(`Chromium did not answer ${method} within ${this.timeoutMs / 1000}s`));
+      }, this.timeoutMs);
+      const settle = finish => value => { clearTimeout(timer); finish(value); };
+      this.#pending.set(id, { resolve: settle(resolve), reject: settle(reject) });
       this.ws.send(JSON.stringify({ id, method, params, sessionId }));
     });
   }
@@ -88,6 +95,12 @@ async function launchChrome(bin, userDataDir) {
   return { proc, wsUrl };
 }
 
+async function stopChrome(proc) {
+  const gone = proc.exitCode === null && proc.signalCode === null ? new Promise(r => proc.once('exit', r)) : null;
+  proc.kill('SIGKILL');
+  await gone; // Otherwise it may still be writing its profile while that's being deleted.
+}
+
 async function openOverlay(cdp, song) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
@@ -99,8 +112,23 @@ async function openOverlay(cdp, song) {
     await new Promise(r => setTimeout(r, 100));
   }
   await cdp.evaluate('document.fonts.ready.then(() => true)', sessionId);
-  await cdp.evaluate(`window.loadSong(${JSON.stringify(song)})`, sessionId);
+  // Parsed as JSON, because in a JavaScript literal a "__proto__" key would set fields that were never validated.
+  await cdp.evaluate(`window.loadSong(JSON.parse(${JSON.stringify(JSON.stringify(song))}))`, sessionId);
   return sessionId;
+}
+
+/** Opens the overlay with `song` in its own Chromium, for the tests. `use` gets a function that evaluates JavaScript in it. */
+export async function withOverlay(song, use, timeoutMs) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'playalong-overlay-'));
+  const { proc, wsUrl } = await launchChrome(findChrome(), profile);
+  try {
+    const cdp = new CDPClient(wsUrl, timeoutMs);
+    const session = await openOverlay(cdp, song);
+    return await use(expression => cdp.evaluate(expression, session));
+  } finally {
+    await stopChrome(proc);
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  }
 }
 
 async function renderFrames({ song, chromeBin, workDir, framesDir, frameCount, workers }) {
@@ -125,9 +153,7 @@ async function renderFrames({ song, chromeBin, workDir, framesDir, frameCount, w
       }
     }));
   } finally {
-    const gone = proc.exitCode === null && proc.signalCode === null ? new Promise(r => proc.once('exit', r)) : null;
-    killChrome();
-    await gone; // Otherwise it may still be writing its profile while that's being deleted.
+    await stopChrome(proc);
     for (const signal of SIGNALS) process.off(signal, killChrome);
   }
 }
@@ -200,8 +226,14 @@ export async function renderSong(chartPath, options) {
   }
   const chromeBin = findChrome(options.chrome);
 
-  fs.mkdirSync(outDir, { recursive: true });
-  fs.mkdirSync(qaDir, { recursive: true });
+  for (const dir of [outDir, qaDir]) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+    } catch (e) {
+      throw new UserError(`Can't write to ${dir}: ${e.message}`);
+    }
+  }
   // Frames take 1-2 GB per song, so they go next to the output: /tmp is often a small RAM disk.
   const tmpRoot = path.resolve(options.tmpdir ?? (process.env.PLAYALONG_TMPDIR || outDir));
   fs.mkdirSync(tmpRoot, { recursive: true });
@@ -213,9 +245,14 @@ export async function renderSong(chartPath, options) {
 
   const workDir = fs.mkdtempSync(path.join(tmpRoot, `.playalong-${song.id}-`));
   const tmpOut = out.replace(/\.mp4$/, `.${process.pid}.tmp.mp4`);
+  const stills = [['early', 0.16], ['mid', 0.5], ['late', 0.82]].map(([tag, at]) => ({
+    at: (song.durationSec * at).toFixed(1),
+    file: path.join(qaDir, `${song.id}_${tag}.jpg`),
+    tmp: path.join(qaDir, `${song.id}_${tag}.${process.pid}.tmp.jpg`),
+  }));
   const cleanUp = () => {
     fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5 });
-    fs.rmSync(tmpOut, { force: true });
+    for (const f of [tmpOut, ...stills.map(s => s.tmp)]) fs.rmSync(f, { force: true });
   };
   // Keep Node alive when interrupted, so that the running step fails and `finally` deletes the frames.
   const stayAlive = () => console.error('Interrupted, cleaning up...');
@@ -231,19 +268,17 @@ export async function renderSong(chartPath, options) {
     if (!made.hasVideo || !made.hasAudio || Math.abs(made.durationSec - song.durationSec) > 1.5) {
       throw new UserError(`The encoded video is incomplete (${made.durationSec.toFixed(1)}s of ${song.durationSec}s)`);
     }
+    for (const { at, tmp } of stills) ffmpeg(['-y', '-ss', at, '-i', tmpOut, '-frames:v', '1', '-update', '1', tmp]);
+    // The video comes last, so that after any failure the same command can simply be run again.
     refuseOverwrite();
+    for (const { tmp, file } of stills) fs.renameSync(tmp, file);
     fs.renameSync(tmpOut, out);
   } finally {
     cleanUp();
     for (const signal of SIGNALS) process.off(signal, stayAlive);
   }
 
-  const stills = [['early', 0.16], ['mid', 0.5], ['late', 0.82]].map(([tag, at]) => {
-    const still = path.join(qaDir, `${song.id}_${tag}.jpg`);
-    ffmpeg(['-y', '-ss', (song.durationSec * at).toFixed(1), '-i', out, '-frames:v', '1', '-update', '1', still]);
-    return still;
-  });
-  return { video: out, stills };
+  return { video: out, stills: stills.map(s => s.file) };
 }
 
 /** Runs an async main function, printing expected problems without a stack trace. */

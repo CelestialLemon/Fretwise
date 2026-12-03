@@ -362,15 +362,28 @@ const CHORD_LIBRARY = {
   'G#m': { frets: [4, 6, 6, 4, 4, 4],   fingers: [1, 3, 4, 1, 1, 1], baseFret: 4, barre: { fret: 4, from: 0, to: 5 } },
 };
 
-// Titles, chords and lyrics are inserted as HTML.
+// Everything below is inserted as HTML, so text from the chart must go through esc(), and numbers through num().
 function esc(text) {
-  return String(text ?? '').replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+  return String(text ?? '').replace(/[&<>"'`]/g, c => `&#${c.charCodeAt(0)};`);
+}
+
+/** `value` as a number between min and max, or the fallback if it isn't a number. */
+function num(value, min, max, fallback) {
+  return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+}
+
+/** Looks up an entry by a name from the chart. Unlike map[name], it never finds "constructor". */
+function lookUp(map, name) {
+  return map && Object.hasOwn(map, name) ? map[name] : undefined;
 }
 
 function chordSVG(chordName, customDefs) {
-  const def = (customDefs && customDefs[chordName]) || CHORD_LIBRARY[chordName];
-  if (!def) return ''; // No diagram is better than a wrong one.
-  const { frets, fingers, baseFret = 1, barre } = def;
+  const def = lookUp(customDefs, chordName) || lookUp(CHORD_LIBRARY, chordName);
+  if (!Array.isArray(def?.frets)) return ''; // No diagram is better than a wrong one.
+  const frets = def.frets.slice(0, 6);
+  const fingers = Array.isArray(def.fingers) ? def.fingers : [];
+  const baseFret = num(def.baseFret, 1, 24, 1);
+  const barre = def.barre && { fret: num(def.barre.fret, 1, 24, 1), from: num(def.barre.from, 0, 5, 0), to: num(def.barre.to, 0, 5, 5) };
   const w = 136, h = 168, nFrets = 4;
   const line = '#FFF8EE', lineW = 2, nutW = baseFret === 1 ? 6 : 2.5, dot = '#FFF8EE', dotText = '#24170F';
   const fretAlpha = 0.5, dotScale = 0.48, fingerScale = 1.15;
@@ -421,8 +434,8 @@ function chordSVG(chordName, customDefs) {
       if (!barre || f !== barre.fret || i < barre.from || i > barre.to) {
         s += `<circle cx="${X(i)}" cy="${y}" r="${r}" fill="${dot}"/>`;
       }
-      const fn = fingers && fingers[i];
-      if (fn) {
+      const fn = esc(String(fingers[i] ?? '').slice(0, 2));
+      if (fn && fn !== '0') {
         s += `<text x="${X(i)}" y="${y}" dy="0.36em" text-anchor="middle" font-family="Instrument Sans, Inter, Noto Sans, sans-serif" font-weight="700" font-size="${r * fingerScale}" fill="${dotText}">${fn}</text>`;
       }
     }
@@ -441,6 +454,8 @@ function arrowSVG(dir, color, w = 24, h = 40) {
 
 const AHEAD_ALPHA = [1, 0.80, 0.66, 0.54, 0.46, 0.38, 0.30];
 const PAST_ALPHA = 0.30;
+const MAX_DOTS = 256; // Per chord.
+const BEATS_PER_BAR = { '2/4': 2, '3/4': 3, '4/4': 4, '6/8': 6 };
 const HW_W = 1712;
 const NOW_X = HW_W * 0.28; // 479.36px -> full 4-beat bar visible to the left!
 
@@ -450,7 +465,7 @@ let lastDiagramChord = '';
 
 window.loadSong = function(songData) {
   SONG = songData;
-  CHORD_SVGS = {};
+  CHORD_SVGS = Object.create(null);
   lastDiagramChord = '';
   const metaParts = [
     `<b>${esc(SONG.title)}</b> — ${esc(SONG.artist)}`,
@@ -491,7 +506,7 @@ function secToBeat(tSec) {
 window.renderAtTime = function(tSec) {
   if (!SONG) return;
   const nowBeat = secToBeat(tSec);
-  const PPB = SONG.ppb || 96; // px per beat (e.g. 96 for 4/4, 72 for 6/8)
+  const PPB = num(SONG.ppb, 1, 1000, 96); // px per beat (e.g. 96 for 4/4, 72 for 6/8)
   const EVENTS = SONG.events;
 
   // 1. Find active chord event
@@ -545,7 +560,7 @@ window.renderAtTime = function(tSec) {
   const track = document.getElementById('track');
   let hwHTML = '<div class="rail"></div>';
   const refIdx = activeIdx >= 0 ? activeIdx : 0;
-  const beatsPerDot = SONG.beatsPerDot || 1;
+  const dotStep = num(SONG.beatsPerDot, 0.25, 16, 1);
 
   for (let i = 0; i < EVENTS.length; i++) {
     const e = EVENTS[i];
@@ -560,8 +575,8 @@ window.renderAtTime = function(tSec) {
 
     const segW = x1 - x0;
     let beatsHTML = '';
-    const dotStep = beatsPerDot;
-    for (let k = 0; k < e.n; k += dotStep) {
+    const lastDot = Math.min(e.n, MAX_DOTS * dotStep);
+    for (let k = 0; k < lastDot; k += dotStep) {
       const bx = k * PPB;
       const isLit = isActive && (e.b + k <= nowBeat);
       const isDown = (k === 0) || (SONG.timeSig === '6/8' && k === 3);
@@ -629,8 +644,8 @@ window.renderAtTime = function(tSec) {
   const strumEl = document.getElementById('strum');
   const patterns = SONG.strumPatterns || {};
   if (!activeEvent) {
-    if (nowBeat < 0 && nowBeat >= -4) {
-      const countBeats = SONG.timeSig === '6/8' ? 6 : 4;
+    const countBeats = lookUp(BEATS_PER_BAR, SONG.timeSig) || 4; // Counts in one bar.
+    if (nowBeat < 0 && nowBeat >= -countBeats) {
       strumEl.className = countBeats === 6 ? 'strum med' : 'strum';
       const ciBeat = Math.floor(nowBeat + countBeats);
       let html = '';
@@ -656,7 +671,7 @@ window.renderAtTime = function(tSec) {
       strumEl.innerHTML = `<div class="ring-wrap"><span class="ring-lbl" style="color:rgba(255,248,238,0.45)">Rest · Mute</span></div>`;
     } else {
       // Built-in patterns or custom song pattern
-      const pat = patterns[mode] || DEFAULT_PATTERNS[mode] || DEFAULT_PATTERNS.fourBeat;
+      const pat = lookUp(patterns, mode) || lookUp(DEFAULT_PATTERNS, mode) || DEFAULT_PATTERNS.fourBeat;
       const slots = pat.slots;
       const cycleBeats = pat.cycleBeats;
       const localBeat = ((nowBeat - activeEvent.b) % cycleBeats + cycleBeats) % cycleBeats;

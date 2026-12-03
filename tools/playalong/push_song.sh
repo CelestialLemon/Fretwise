@@ -19,7 +19,7 @@ Usage: push_song.sh --chart <id.json> --video <video.mp4> [options]
 USAGE
 }
 
-die() { echo "error: $*" >&2; exit 1; }
+. "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/adb_lib.sh"
 
 serial='' chart='' video='' pkg=com.celestiallemon.tuner apk='' dry_run=false force=false
 while [ $# -gt 0 ]; do
@@ -41,7 +41,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[[ $pkg =~ ^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$ ]] || die "not a package name: $pkg"
 if [ -n "$chart$video" ]; then
   [ -n "$chart" ] && [ -n "$video" ] || die "--chart and --video go together"
   [ -f "$chart" ] || die "chart not found: $chart"
@@ -77,39 +76,11 @@ PY
   [ "$(basename -- "$video")" = "$video_name" ] || die "the chart expects a video named \"$video_name\""
 fi
 
-# --- Exactly one authorized device ---
-sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
-adb=${ADB:-$(command -v adb || echo "$sdk/platform-tools/adb")}
-command -v "$adb" >/dev/null || die "adb not found. Install Android platform-tools, or set ADB to its path."
-
-devices=$("$adb" devices </dev/null | tr -d '\r' | tail -n +2 | grep -P '\t' || true)
-[ -n "$devices" ] || die "no device connected. Plug in the phone and turn on USB debugging."
-if [ -z "$serial" ]; then
-  [ "$(wc -l <<<"$devices")" -eq 1 ] || die $'several devices are connected. Choose one with --serial:\n'"$devices"
-  serial=${devices%%$'\t'*}
-fi
-state=$(awk -F'\t' -v s="$serial" '$1 == s { print $2 }' <<<"$devices")
-case "$state" in
-  device) ;;
-  '') die $'device '"$serial"$' is not connected. Connected:\n'"$devices" ;;
-  unauthorized) die "$serial is unauthorized. Unlock the phone and accept the USB debugging prompt." ;;
-  *) die "$serial is not ready (state: $state)" ;;
-esac
-
-# Runs a command on the phone. adb joins its arguments into one shell line, so they're quoted for that shell.
-remote() {
-  local line='' arg
-  for arg in "$@"; do line+=" '${arg//\'/\'\\\'\'}'"; done
-  "$adb" -s "$serial" shell "${line# }" </dev/null | tr -d '\r'
-}
-
-model=$(remote getprop ro.product.model)
-installed=$(remote pm path "$pkg" || true)
-[[ $installed == package:* ]] || die "$pkg is not installed on $serial ($model)"
-echo "Device: $serial ($model), $pkg is installed"
+connect_phone
 
 # --- Signing certificate ---
 if [ -n "$apk" ]; then
+  sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
   apksigner=$(command -v apksigner || find "$sdk/build-tools" -name apksigner 2>/dev/null | sort -V | tail -1 || true)
   [ -n "$apksigner" ] || die "apksigner not found. Install Android build-tools, or set ANDROID_HOME."
   certs() {
@@ -139,41 +110,28 @@ WARN
   [ -n "$chart" ] || exit 0
 fi
 
-# --- Never replace anything by accident ---
-dest=/sdcard/Android/data/$pkg/files/videos
-for name in "$video_name" "$song_id.json"; do
-  found=$(remote sh -c 'if [ -e "$1" ]; then echo yes; else echo no; fi' sh "$dest/$name")
-  case "$found" in
-    no) ;;
-    yes) if $force; then echo "Will replace $name"; else die "$name is already on the phone. Pass --force to replace it."; fi ;;
-    *) die "can't check $dest on the phone: $found" ;;
-  esac
-done
+check_free "$video_name" "$song_id.json"
+
+note="Adding songs this way needs a Fretwise build that can import charts, which has to be installed once. This script
+only knows that some build is installed. It worked if Sync's message counts the song and it shows up in your list."
 
 if $dry_run; then
   echo "Dry run: would copy to $dest:"
   printf '  %s\n' "$video_name" "$song_id.json"
+  echo "$note"
   exit 0
 fi
 
-# --- Copy under temporary names, check, then rename, so the app never sees half a file ---
-part=".push-$$"
 clean_up() {
-  remote rm -f "$dest/$part.mp4.part" "$dest/$part.json.part" >/dev/null 2>&1 || true
+  clean_up_phone
   [ -z "${tmp:-}" ] || rm -rf "$tmp"
 }
 trap clean_up EXIT
 remote mkdir -p "$dest"
-copy() {
-  "$adb" -s "$serial" push "$1" "$dest/$2" </dev/null
-  local got
-  got=$(remote stat -c %s "$dest/$2")
-  [ "$got" = "$(stat -c %s -- "$1")" ] || die "$1 was not copied completely"
-}
-copy "$video" "$part.mp4.part"
-copy "$chart" "$part.json.part"
-remote mv -f "$dest/$part.mp4.part" "$dest/$video_name"
-remote mv -f "$dest/$part.json.part" "$dest/$song_id.json"
+copy "$video" mp4
+copy "$chart" json
+publish "$video_name" "$song_id.json"
 
 echo
 echo "Copied. Now on the phone: open Fretwise → Practice tab → ⋮ → Sync play-along songs"
+echo "$note"

@@ -4,7 +4,8 @@ How to go from a song you have on your computer to a play-along in Fretwise on t
 chord highway, plus a chart that gives the app its chord drills, sections, looping and capo reminder.
 
 Adding a song doesn't need a new APK. The phone does need a Fretwise build that can import charts
-(`⋮ → Sync play-along songs` in any build that includes this folder), so install that once first.
+(`⋮ → Sync play-along songs` in any build that includes this folder), so install that once first. The tools can't tell
+which build is on the phone.
 
 ## What is automatic and what isn't
 
@@ -99,7 +100,10 @@ Fix the copy by ear, using a chord sheet if you have one, in this order:
 | `lyrics` | Optional, video only: `[{"startSec", "endSec", "text", "soft"}]`. Never leaves your computer except inside the video |
 | `videoPath`, `videoLayout`, `videoShiftY`, `ppb`, `beatsPerDot`, `strumPatterns`, `customChords` | Video only. `videoLayout` is `widescreen` (default), `square` or `full_noshift`; `ppb` is pixels per beat |
 
-`strum` is `fourBeat`, `driving4`, `soft4`, `twoBeat`, `waltz6`, `ring` or `stop`.
+`strum` is `fourBeat`, `driving4`, `soft4`, `twoBeat`, `waltz6`, `ring` or `stop`, or a name from `strumPatterns`:
+`{"mine": {"cycleBeats": 2, "slots": [{"dir": "down", "lbl": "1"}, {"dir": "dot", "lbl": "2"}]}}`, where `dir` is `down`, `up` or
+`dot`. `customChords` looks like `{"Gadd13": {"frets": ["x", 3, 2, 0, 1, 0], "fingers": [0, 3, 2, 0, 1, 0]}}`, from the low E
+string up, plus optional `baseFret` and `barre` (`{"fret", "from", "to"}`, with strings 0 to 5).
 
 These chords have fretboard diagrams in the app: C G D Em Am Am7 Dm A E F Fmaj7 Bm Bm7 B7 B D/F# Dsus4 Asus2 Asus4
 Cadd9 Em7 F#m C#m G#m. Others play fine but show no diagram.
@@ -114,7 +118,7 @@ tools/playalong/playalong.mjs render "$W/my_song.json" --media "$W/source.mp4"
 ```
 
 A four-minute song takes several minutes and 1–2 GB of temporary space next to the output (`--tmpdir` moves it). An
-existing video is only replaced with `--force`.
+existing video is only replaced with `--force`. If a render fails, nothing was replaced, so just run it again.
 
 Open the three stills it lists, then play along to the video. Chords that drift out of time mean the tempo or bar 1 is off.
 
@@ -139,8 +143,13 @@ Run it again without `--dry-run` to copy. It needs one authorized phone with Fre
 without `--force`, and never touches your repertoire. `adb devices` lists serials. Then, in Fretwise:
 **Practice → ⋮ → Sync play-along songs**.
 
+The dry run checks that Fretwise is installed (`pm path`), not that it's a build that can import charts. You know it is when
+Sync's message at the bottom of the screen counts the new song, and the song appears in your list. If it says nothing is new,
+install a current build once (option C) and sync again.
+
 **Option B: no computer connection.** Copy the video and the exported `my_song.json` into the folder you chose in
-**⋮ → Video folder**, any way you like. Then **⋮ → Sync play-along songs**.
+**⋮ → Video folder**, any way you like. Then **⋮ → Sync play-along songs**. Drafts are skipped. If a song is in both this folder and the one
+`push` copies to, the app uses the newer chart, and the video next to it.
 
 To correct a song later, change the chart, keep its `id`, `title` and `artist`, copy it again (`push --force`) and sync again.
 Levels, practice history and anything you edited in the app are kept. Sync adds back songs you deleted from your list, as it
@@ -175,4 +184,4 @@ artifacts count too. `.gitignore` catches the common file types as a last resort
 node tools/playalong/test/run_tests.mjs
 ```
 
-Takes about a minute. It synthesizes its own audio and uses a fake phone.
+Takes a minute or two. It synthesizes its own audio and uses a fake phone.

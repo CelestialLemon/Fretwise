@@ -84,6 +84,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -104,7 +105,11 @@ import com.celestiallemon.tuner.ui.Motion
 import com.celestiallemon.tuner.ui.Overline
 import com.celestiallemon.tuner.ui.Palette
 import com.celestiallemon.tuner.ui.openUrl
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Full-screen landscape play-along video player with speed control (0.5x–1.0x), section jumping,
@@ -121,6 +126,13 @@ class PlayAlongActivity : ComponentActivity() {
     private var savedPositionMs: Long = 0L
     private var savedSpeed: Float = 1.0f
     private var savedLoopSectionIndex: Int = -1
+
+    private val videoLibrary by lazy { VideoLibrary(applicationContext) }
+    /** The song's chart and video, or null until they've first been looked up. */
+    private var media by mutableStateOf<Media?>(null)
+    private var mediaJob: Job? = null
+
+    private class Media(val chart: SongChart?, val videoUri: Uri?)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -151,8 +163,6 @@ class PlayAlongActivity : ComponentActivity() {
         savedSpeed = savedInstanceState?.getFloat(STATE_SPEED, 1.0f) ?: 1.0f
         savedLoopSectionIndex = savedInstanceState?.getInt(STATE_LOOP_SECTION_INDEX, -1) ?: -1
 
-        val chart = ChartRepository.loadAll(this).firstOrNull { it.id == chartId }
-        val videoLibrary = VideoLibrary(this)
         val placeholderSong = Song(
             id = songId,
             title = title,
@@ -170,9 +180,10 @@ class PlayAlongActivity : ComponentActivity() {
             },
         )
 
+        loadMedia(placeholderSong)
+
         setContent {
             FretwiseTheme {
-                var resolvedUri by remember { mutableStateOf(videoLibrary.resolveVideo(placeholderSong, chart)) }
                 var practiced by remember { mutableStateOf(practicedToday) }
 
                 val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -184,7 +195,7 @@ class PlayAlongActivity : ComponentActivity() {
                         linkedVideoUri = null
                         clearedVideoLink = true
                         savedPositionMs = 0L
-                        resolvedUri = videoLibrary.resolveVideo(placeholderSong.copy(videoUri = ""), chart)
+                        loadMedia(placeholderSong.copy(videoUri = ""))
                     }
                 }
                 val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -195,17 +206,23 @@ class PlayAlongActivity : ComponentActivity() {
                         linkedVideoUri = uri.toString()
                         clearedVideoLink = false
                         savedPositionMs = 0L
-                        resolvedUri = uri
+                        loadMedia(placeholderSong, pickedVideo = uri)
                     }
                 }
 
+                val loaded = media
+                if (loaded == null) {
+                    Box(Modifier.fillMaxSize().background(Palette.Background))
+                    return@FretwiseTheme
+                }
+                val chart = loaded.chart
                 PlayAlongScreen(
                     title = title,
                     artist = artist,
                     capoLabel = capoLabel.ifBlank { chart?.capoLabel.orEmpty() },
                     keyLabel = keyLabel.ifBlank { chart?.keyLabel.orEmpty() },
                     chart = chart,
-                    videoUri = resolvedUri,
+                    videoUri = loaded.videoUri,
                     initialPositionMs = savedPositionMs,
                     initialSpeed = savedSpeed,
                     initialLoopSectionIndex = savedLoopSectionIndex,
@@ -237,6 +254,20 @@ class PlayAlongActivity : ComponentActivity() {
                     onBack = { finishWithResult() },
                 )
             }
+        }
+    }
+
+    /** Looks up [song]'s chart and video off the main thread. A newer call replaces one that's still running. */
+    private fun loadMedia(song: Song, pickedVideo: Uri? = null) {
+        mediaJob?.cancel()
+        mediaJob = lifecycleScope.launch {
+            val found = withContext(Dispatchers.IO) {
+                val chart = song.chartId?.let { ChartRepository.loadById(applicationContext, it) }
+                Media(chart, pickedVideo ?: videoLibrary.resolveVideo(song, chart))
+            }
+            // Until now, the old video's player kept recording its position.
+            if (media != null) savedPositionMs = 0L
+            media = found
         }
     }
 

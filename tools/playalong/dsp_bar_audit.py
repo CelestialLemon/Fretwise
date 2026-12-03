@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prints a chord candidate for every beat and bar of a WAV file, as a guide while charting the song by ear."""
 import argparse
+import math
 import sys
 
 import numpy as np
@@ -94,11 +95,22 @@ def as_text(r):
     return '\n'.join(lines)
 
 
+def finite(text):
+    """An argparse type: a float that isn't nan or inf."""
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f'must be a finite number, not {text!r}')
+    return value
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, epilog=NOTE)
     ap.add_argument('--wav', required=True, help='WAV file to analyze')
-    ap.add_argument('--bpm', type=float, required=True, help='beats per minute; for 6/8, eighth notes per minute')
-    ap.add_argument('--phase', type=float, required=True, help='seconds at which bar 1 starts')
+    ap.add_argument('--bpm', type=finite, required=True, help='beats per minute; for 6/8, eighth notes per minute')
+    ap.add_argument('--phase', type=finite, required=True, help='seconds at which bar 1 starts')
     ap.add_argument('--time-sig', choices=sorted(BEATS_PER_BAR), default='4/4')
     ap.add_argument('--capo', type=int, default=0, help='also show the shape to play with a capo on this fret')
     ap.add_argument('--json', action='store_true', help='print JSON instead of text')
