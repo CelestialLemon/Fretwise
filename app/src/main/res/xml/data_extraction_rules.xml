@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+. Play-along videos would push the cloud backup over its 25 MB limit and stop the repertoire
+     from being backed up. They'd also slow down a transfer to a new phone, and can simply be copied there again. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="external" path="." />
+    </device-transfer>
+</data-extraction-rules>

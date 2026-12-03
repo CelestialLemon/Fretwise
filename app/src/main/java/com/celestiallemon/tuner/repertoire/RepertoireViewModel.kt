@@ -6,9 +6,11 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.celestiallemon.tuner.playalong.ChartRepository
+import com.celestiallemon.tuner.playalong.RejectedChart
 import com.celestiallemon.tuner.playalong.SongChart
 import com.celestiallemon.tuner.playalong.VideoLibrary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,7 +35,7 @@ data class RepertoireUiState(
     val plan: DayPlan = DayPlan(LocalDate.now().toString(), emptyMap()),
     /** A parsed backup waiting for the user to confirm it should replace everything. */
     val pendingImport: List<Song>? = null,
-    /** Bundled play-along charts indexed by [SongChart.id]. */
+    /** Bundled and imported play-along charts indexed by [SongChart.id]. */
     val charts: Map<String, SongChart> = emptyMap(),
     /** Display name of the user's selected video folder, if any. */
     val videoFolderName: String? = null,
@@ -68,6 +70,9 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     /** Mutations that arrived before initial disk load completed (e.g. restored activity results). */
     private val pendingMutations = mutableListOf<() -> Unit>()
 
+    private var syncJob: Job? = null
+    internal val isSyncing: Boolean get() = syncJob?.isActive == true
+
     private val _state = MutableStateFlow(RepertoireUiState())
     val state: StateFlow<RepertoireUiState> = _state.asStateFlow()
 
@@ -80,7 +85,7 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     init {
         viewModelScope.launch {
             val (data, charts, seeded) = withContext(Dispatchers.IO) {
-                val bundled = ChartRepository.loadBundled(application)
+                val charts = ChartRepository.loadAll(application)
                 val existed = file.exists()
                 val loaded = try {
                     load()
@@ -95,12 +100,11 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
                     }
                     RepertoireData()
                 }
-                if (!existed && loaded.songs.isEmpty() && bundled.isNotEmpty()) {
-                    val base = System.currentTimeMillis()
-                    val seedSongs = bundled.mapIndexed { idx, chart -> chartToSong(chart, base + idx) }
-                    Triple(RepertoireData(songs = seedSongs), bundled, true)
+                if (!existed && loaded.songs.isEmpty() && charts.isNotEmpty()) {
+                    val seedSongs = mergeBundledCharts(emptyList(), charts, System.currentTimeMillis()).songs
+                    Triple(RepertoireData(songs = seedSongs), charts, true)
                 } else {
-                    Triple(loaded, bundled, false)
+                    Triple(loaded, charts, false)
                 }
             }
             val today = LocalDate.now()
@@ -231,26 +235,55 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /**
-     * Merges all bundled play-along charts into the repertoire: links matching existing songs to their
-     * chart metadata, and adds any missing songs to L1.
+     * Imports new or revised charts from the phone's video folders, then merges every chart into the repertoire:
+     * links matching existing songs to their chart metadata, and adds any missing songs to L1.
+     *
+     * The songs are saved before the charts. A song from before [Song.syncedChart] was recorded needs the old chart to
+     * tell what the user changed, so the old chart may only be replaced once those songs are on disk.
      */
     fun importBundledCharts() = runWhenLoaded {
-        val charts = _state.value.charts.values.sortedBy { it.outputFilename.ifBlank { it.title } }
-        if (charts.isEmpty()) {
-            _messages.trySend(Message("No bundled play-along songs found"))
-            return@runWhenLoaded
+        if (isSyncing) return@runWhenLoaded
+        syncJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val (found, charts, toSave) = ChartRepository.scanExternalCharts(app, videoLibrary.folderUri, _state.value.songs)
+            if (charts.isEmpty()) {
+                _messages.send(Message("No play-along songs found"))
+                return@launch
+            }
+            val chartsById = charts.associateBy { it.id }
+            val now = System.currentTimeMillis()
+            var added = 0
+            var linked = 0
+            var revised = emptySet<String>()
+            // Merge into the state as it is now, so a song ticked off while the files were being read stays ticked.
+            updateUnsaved { s ->
+                val merged = mergeBundledCharts(s.songs, charts, now, previous = s.charts)
+                added = merged.added
+                linked = merged.linked
+                revised = merged.revised
+                s.copy(songs = merged.songs, charts = chartsById)
+            }
+            if (!save()) {
+                if (saveBlocked) _messages.send(Message("Couldn't sync, because changes aren't being saved"))
+                return@launch
+            }
+            val unsaved = ChartRepository.saveImported(app, toSave)
+            val updated = (revised + found.updated.map { it.id }).size
+            _messages.send(Message(syncSummary(charts.size, added, linked, updated, unsaved + found.rejected)))
         }
-        val merged = mergeBundledCharts(_state.value.songs, charts, System.currentTimeMillis())
-        if (merged.added > 0 || merged.linked > 0) {
-            update { it.copy(songs = merged.songs) }
+    }
+
+    private fun syncSummary(total: Int, added: Int, linked: Int, updated: Int, rejected: List<RejectedChart>): String {
+        val changes = listOf("added" to added, "linked" to linked, "updated" to updated).filter { (_, n) -> n > 0 }
+        val summary = if (changes.isEmpty()) {
+            "All $total play-along songs are already in your practice list"
+        } else {
+            changes.joinToString(", ") { (verb, n) -> "$verb $n" }.replaceFirstChar(Char::uppercase) +
+                " play-along ${plural(added + linked + updated)}"
         }
-        val msg = when {
-            merged.added > 0 && merged.linked > 0 -> "Added ${merged.added} and linked ${merged.linked} play-along ${plural(merged.added + merged.linked)}"
-            merged.added > 0 -> "Added ${merged.added} play-along ${plural(merged.added)}"
-            merged.linked > 0 -> "Linked ${merged.linked} ${plural(merged.linked)} to play-along guides"
-            else -> "All ${charts.size} play-along songs are already in your practice list"
-        }
-        _messages.trySend(Message(msg))
+        val first = rejected.firstOrNull() ?: return summary
+        val others = rejected.size - 1
+        return "$summary. Skipped ${first.fileName}: ${first.reason}" + if (others > 0) " (and $others more)" else ""
     }
 
     /** Puts [songId] in today's slot for its level. */
@@ -311,26 +344,33 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     /** Applies [change], re-plans the day so the practice set stays valid, and saves. */
     private fun update(change: (RepertoireUiState) -> RepertoireUiState) {
         if (!_state.value.loaded) return
-        _state.update { old ->
-            val new = change(old)
-            new.copy(plan = planDay(new.today, new.songs, new.plan))
-        }
+        updateUnsaved(change)
         persist()
     }
 
+    private fun updateUnsaved(change: (RepertoireUiState) -> RepertoireUiState) = _state.update { old ->
+        val new = change(old)
+        new.copy(plan = planDay(new.today, new.songs, new.plan))
+    }
+
     private fun persist() {
-        viewModelScope.launch(Dispatchers.IO) {
-            writeLock.withLock {
-                // Read the state inside the lock so the last write always holds the newest data.
-                val snapshot = _state.value
-                if (!snapshot.loaded || saveBlocked) return@withLock
-                val data = RepertoireData(songs = snapshot.songs, today = snapshot.plan)
-                try {
-                    writeAtomically(BackupFormat.json.encodeToString(RepertoireData.serializer(), data).toByteArray())
-                } catch (e: Exception) {
-                    // Every save writes the whole repertoire, so the next change retries this one.
-                    _messages.send(Message("Couldn't save your changes. Check the phone's free storage."))
-                }
+        viewModelScope.launch { save() }
+    }
+
+    /** Returns whether the current state is now on disk. */
+    private suspend fun save(): Boolean = withContext(Dispatchers.IO) {
+        writeLock.withLock {
+            // Read the state inside the lock so the last write always holds the newest data.
+            val snapshot = _state.value
+            if (!snapshot.loaded || saveBlocked) return@withLock false
+            val data = RepertoireData(songs = snapshot.songs, today = snapshot.plan)
+            try {
+                writeAtomically(BackupFormat.json.encodeToString(RepertoireData.serializer(), data).toByteArray())
+                true
+            } catch (e: Exception) {
+                // Every save writes the whole repertoire, so the next change retries this one.
+                _messages.send(Message("Couldn't save your changes. Check the phone's free storage."))
+                false
             }
         }
     }
@@ -357,21 +397,6 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
         val data = BackupFormat.json.decodeFromString(RepertoireData.serializer(), file.readBytes().decodeToString())
         return data.copy(songs = data.songs.map(BackupFormat::normalized))
     }
-
-    private fun chartToSong(chart: SongChart, timestamp: Long): Song = Song(
-        id = "chart-${chart.id}",
-        title = chart.title,
-        artist = chart.artist,
-        bpm = chart.roundedBpm,
-        level = Level.L1,
-        levelSince = timestamp,
-        addedAt = timestamp,
-        chartId = chart.id,
-        capoLabel = chart.capoLabel,
-        keyLabel = chart.keyLabel,
-        timeSig = chart.timeSig,
-        chords = chart.uniqueChords(),
-    )
 
     private fun plural(n: Int) = if (n == 1) "song" else "songs"
 }

@@ -1,0 +1,738 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>3a Airy Rail Highway — Play-Along Renderer</title>
+<style>
+  :root {
+    --w: #FFF8EE;
+    --amber: #F3B66A;
+    --amber-soft: rgba(243, 182, 106, .22);
+    --night: #140D09;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: transparent;
+  }
+  body {
+    font-family: 'Instrument Sans', 'Inter', 'Noto Sans', system-ui, sans-serif;
+    color: var(--w);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Smooth warm bottom vignette matching Design 3a */
+  .vig {
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(to bottom,
+        rgba(20,13,9,0) 49%,
+        rgba(20,13,9,.26) 57%,
+        rgba(20,13,9,.62) 64.5%,
+        rgba(20,13,9,.84) 72%,
+        rgba(20,13,9,.94) 82%,
+        rgba(20,13,9,.975) 100%),
+      radial-gradient(1200px 520px at 20% 100%, rgba(20,13,9,.5), rgba(20,13,9,0) 70%);
+  }
+
+  .ui {
+    position: absolute;
+    inset: 0;
+    text-shadow: 0 2px 20px rgba(10,6,4,.42);
+  }
+
+  /* Quiet lower-left chord fretboard silhouette — no box, no duplicate title */
+  .diagram {
+    position: absolute;
+    left: 112px;
+    top: 850px;
+    opacity: .62;
+    filter: drop-shadow(0 2px 10px rgba(10,6,4,.5));
+  }
+
+  /* Pure Fraunces whole-line evenly lit lyrics */
+  .lyrics {
+    position: absolute;
+    left: 300px;
+    top: 848px;
+    max-width: 1140px;
+  }
+  .lyric {
+    font-family: 'Fraunces', 'Noto Serif', Georgia, serif;
+    font-variation-settings: 'SOFT' 100, 'WONK' 0, 'opsz' 96;
+    font-size: 60px;
+    font-weight: 520;
+    letter-spacing: -.012em;
+    line-height: 1.06;
+    white-space: nowrap;
+    color: var(--w);
+  }
+  .lyric.soft-line {
+    font-style: italic;
+    font-weight: 420;
+    color: rgba(255,248,238,.76);
+  }
+  .next {
+    margin-top: 24px;
+    font-family: 'Fraunces', 'Noto Serif', Georgia, serif;
+    font-variation-settings: 'SOFT' 100, 'WONK' 0, 'opsz' 48;
+    font-size: 33px;
+    font-weight: 380;
+    color: rgba(255,248,238,.40);
+    white-space: nowrap;
+  }
+
+  /* Animated beat-synced strumming bottom-right */
+  .strum {
+    position: absolute;
+    right: 108px;
+    top: 852px;
+    display: flex;
+    align-items: flex-start;
+    gap: 20px;
+    filter: drop-shadow(0 2px 10px rgba(10,6,4,.45));
+  }
+  .strum.med { gap: 15px; }
+  .strum.wide { gap: 11px; }
+  .strum .b {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    width: 26px;
+  }
+  .strum.med .b { width: 24px; }
+  .strum.wide .b { width: 22px; }
+  .strum .b .g {
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .strum .b .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: rgba(255,248,238,.38);
+  }
+  .strum .b small {
+    font-size: 15px;
+    font-weight: 600;
+    color: rgba(255,248,238,.4);
+  }
+  .strum .b.done .g { opacity: .34; }
+  .strum .b.done small { color: rgba(255,248,238,.30); }
+  .strum .b.on .dot {
+    width: 11px;
+    height: 11px;
+    background: var(--amber);
+    box-shadow: 0 0 0 7px rgba(243,182,106,.18);
+  }
+  .strum .b.on .g svg {
+    filter: drop-shadow(0 0 10px rgba(243,182,106,.55));
+  }
+  .strum .b.on small { color: var(--amber); }
+  .strum .ring-wrap {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 54px;
+  }
+  .strum .ring-lbl {
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    color: rgba(243,182,106,.85);
+  }
+
+  .meta {
+    position: absolute;
+    right: 108px;
+    bottom: 64px;
+    font-size: 15px;
+    font-weight: 500;
+    color: rgba(255,248,238,.42);
+    letter-spacing: .01em;
+    text-align: right;
+    line-height: 1.6;
+  }
+  .meta b { color: rgba(255,248,238,.72); font-weight: 600; }
+  .meta .sec {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .24em;
+    text-transform: uppercase;
+    color: rgba(255,248,238,.55);
+  }
+
+  /* 3a Airy Rail Highway — NOW at 28%, anchored chord names (no sliding) */
+  .hw {
+    position: absolute;
+    left: 104px;
+    top: 676px;
+    width: 1712px;
+    height: 150px;
+    --rail: 100px;
+  }
+  .hw .track {
+    position: absolute;
+    inset: 0;
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 130px, #000 calc(100% - 70px), transparent 100%);
+  }
+  .rail {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: var(--rail);
+    height: 1.5px;
+    margin-top: -.75px;
+    background: rgba(255,248,238,.26);
+  }
+  .seg {
+    position: absolute;
+    top: 0;
+    height: 100%;
+  }
+  .seg::after {
+    content: "";
+    position: absolute;
+    left: -.75px;
+    width: 1.5px;
+    top: calc(var(--rail) - 30px);
+    height: 30px;
+    background: rgba(255,248,238,calc(var(--a) * .55));
+    border-radius: 1px;
+  }
+  .seg.active::after { background: rgba(255,248,238,.85); }
+  .seg.active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: var(--rail);
+    height: 2px;
+    margin-top: -1px;
+    background: rgba(255,248,238,.62);
+  }
+  .seg .progress {
+    position: absolute;
+    left: 0;
+    top: var(--rail);
+    height: 4px;
+    margin-top: -2px;
+    border-radius: 2px;
+    background: var(--amber);
+    box-shadow: 0 0 12px rgba(243,182,106,.55);
+  }
+  .seg .beat {
+    position: absolute;
+    top: calc(var(--rail) + 13px);
+    width: 4px;
+    height: 4px;
+    margin-left: -2px;
+    border-radius: 50%;
+    background: rgba(255,248,238,calc(var(--a) * .6));
+  }
+  .seg .beat.down {
+    width: 6px;
+    height: 6px;
+    margin-left: -3px;
+    top: calc(var(--rail) + 12px);
+  }
+  .seg.active .beat { background: rgba(255,248,238,.7); }
+  .seg.active .beat.lit {
+    background: var(--amber);
+    box-shadow: 0 0 8px rgba(243,182,106,.6);
+  }
+  /* Anchored cleanly at start of chord segment — steady size, warm amber highlight on NOW */
+  .name {
+    position: absolute;
+    left: 14px;
+    bottom: calc(150px - var(--rail) + 13px);
+    font-family: 'Fraunces', 'Noto Serif', Georgia, serif;
+    font-variation-settings: 'SOFT' 100, 'WONK' 0, 'opsz' 72;
+    font-size: 46px;
+    font-weight: 580;
+    line-height: 1;
+    white-space: nowrap;
+    color: rgba(255,248,238,var(--a));
+  }
+  .seg.active .name {
+    color: var(--amber);
+    text-shadow: 0 0 18px rgba(243,182,106,.45), 0 2px 16px rgba(10,6,4,.5);
+  }
+  .name.compact,
+  .seg.active .name.compact { font-size: 38px; }
+  .seg:has(.section)::after {
+    top: calc(var(--rail) - 40px);
+    height: 40px;
+    background: rgba(243,182,106,.65);
+  }
+  .section {
+    position: absolute;
+    top: calc(var(--rail) - 75px); /* Clear of the chord name below it. */
+    left: 2px;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: .26em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: rgba(243,182,106,.82);
+  }
+  .needle {
+    position: absolute;
+    left: 479.36px; /* 28% of 1712px -> full 4-beat bar visible to the left */
+    top: calc(var(--rail) - 78px);
+    width: 2px;
+    height: 104px;
+    margin-left: -1px;
+    background: var(--w);
+    border-radius: 1px;
+    box-shadow: 0 0 14px rgba(255,236,205,.45);
+  }
+  .needle::before {
+    content: "NOW";
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(100% + 8px);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .26em;
+    padding-left: .26em;
+    color: rgba(255,248,238,.62);
+  }
+  .needle::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 78px;
+    width: 10px;
+    height: 10px;
+    margin: -5px 0 0 -5px;
+    border-radius: 50%;
+    background: var(--w);
+    box-shadow: 0 0 0 5px rgba(243,182,106,.25), 0 0 14px rgba(243,182,106,.6);
+  }
+</style>
+</head>
+<body>
+<div class="vig"></div>
+<div class="ui">
+  <div class="hw" id="hw">
+    <div class="track" id="track"><div class="rail"></div></div>
+    <div class="needle"></div>
+  </div>
+  <div class="diagram" id="diagram"></div>
+  <div class="lyrics" id="lyrics"></div>
+  <div class="strum" id="strum"></div>
+  <div class="meta"><span class="sec" id="secLabel">Intro</span><br><span id="metaLine"></span></div>
+</div>
+
+<script>
+// Standard open & essential guitar chord shapes
+const CHORD_LIBRARY = {
+  C:     { frets: ['x', 3, 2, 0, 1, 0], fingers: [0, 3, 2, 0, 1, 0] },
+  G:     { frets: [3, 2, 0, 0, 0, 3],   fingers: [2, 1, 0, 0, 0, 3] },
+  D:     { frets: ['x', 'x', 0, 2, 3, 2], fingers: [0, 0, 0, 1, 3, 2] },
+  Em:    { frets: [0, 2, 2, 0, 0, 0],   fingers: [0, 1, 2, 0, 0, 0] },
+  Am:    { frets: ['x', 0, 2, 2, 1, 0], fingers: [0, 0, 2, 3, 1, 0] },
+  Am7:   { frets: ['x', 0, 2, 0, 1, 0], fingers: [0, 0, 2, 0, 1, 0] },
+  Dm:    { frets: ['x', 'x', 0, 2, 3, 1], fingers: [0, 0, 0, 2, 3, 1] },
+  A:     { frets: ['x', 0, 2, 2, 2, 0], fingers: [0, 0, 1, 2, 3, 0] },
+  E:     { frets: [0, 2, 2, 1, 0, 0],   fingers: [0, 2, 3, 1, 0, 0] },
+  F:     { frets: ['x', 'x', 3, 2, 1, 1], fingers: [0, 0, 3, 2, 1, 1] }, // Easy beginner F
+  Fmaj7: { frets: ['x', 'x', 3, 2, 1, 0], fingers: [0, 0, 3, 2, 1, 0] },
+  Bm:    { frets: ['x', 2, 4, 4, 3, 2], fingers: [0, 1, 3, 4, 2, 1], barre: { fret: 2, from: 1, to: 5 } },
+  Bm7:   { frets: ['x', 2, 0, 2, 0, 2], fingers: [0, 1, 0, 2, 0, 3] },
+  B7:    { frets: ['x', 2, 1, 2, 0, 2], fingers: [0, 2, 1, 3, 0, 4] },
+  B:     { frets: ['x', 2, 4, 4, 4, 2], fingers: [0, 1, 2, 3, 4, 1], barre: { fret: 2, from: 1, to: 5 } },
+  'D/F#':{ frets: [2, 'x', 0, 2, 3, 2], fingers: ['T', 0, 0, 1, 3, 2] },
+  Dsus4: { frets: ['x', 'x', 0, 2, 3, 3], fingers: [0, 0, 0, 1, 2, 3] },
+  Asus2: { frets: ['x', 0, 2, 2, 0, 0], fingers: [0, 0, 1, 2, 0, 0] },
+  Asus4: { frets: ['x', 0, 2, 2, 3, 0], fingers: [0, 0, 1, 2, 3, 0] },
+  Cadd9: { frets: ['x', 3, 2, 0, 3, 3], fingers: [0, 2, 1, 0, 3, 4] },
+  Em7:   { frets: [0, 2, 2, 0, 3, 3],   fingers: [0, 1, 2, 0, 3, 4] },
+  'F#m': { frets: [2, 4, 4, 2, 2, 2],   fingers: [1, 3, 4, 1, 1, 1], barre: { fret: 2, from: 0, to: 5 } },
+  'C#m': { frets: ['x', 4, 6, 6, 5, 4], fingers: [0, 1, 3, 4, 2, 1], baseFret: 4, barre: { fret: 4, from: 1, to: 5 } },
+  'G#m': { frets: [4, 6, 6, 4, 4, 4],   fingers: [1, 3, 4, 1, 1, 1], baseFret: 4, barre: { fret: 4, from: 0, to: 5 } },
+};
+
+// Everything below is inserted as HTML, so text from the chart must go through esc(), and numbers through num().
+function esc(text) {
+  return String(text ?? '').replace(/[&<>"'`]/g, c => `&#${c.charCodeAt(0)};`);
+}
+
+/** `value` as a number between min and max, or the fallback if it isn't a number. */
+function num(value, min, max, fallback) {
+  return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+}
+
+/** Looks up an entry by a name from the chart. Unlike map[name], it never finds "constructor". */
+function lookUp(map, name) {
+  return map && Object.hasOwn(map, name) ? map[name] : undefined;
+}
+
+function chordSVG(chordName, customDefs) {
+  const def = lookUp(customDefs, chordName) || lookUp(CHORD_LIBRARY, chordName);
+  if (!Array.isArray(def?.frets)) return ''; // No diagram is better than a wrong one.
+  const frets = def.frets.slice(0, 6);
+  const fingers = Array.isArray(def.fingers) ? def.fingers : [];
+  const baseFret = num(def.baseFret, 1, 24, 1);
+  const barre = def.barre && { fret: num(def.barre.fret, 1, 24, 1), from: num(def.barre.from, 0, 5, 0), to: num(def.barre.to, 0, 5, 5) };
+  const w = 136, h = 168, nFrets = 4;
+  const line = '#FFF8EE', lineW = 2, nutW = baseFret === 1 ? 6 : 2.5, dot = '#FFF8EE', dotText = '#24170F';
+  const fretAlpha = 0.5, dotScale = 0.48, fingerScale = 1.15;
+  const markH = Math.round(h * 0.15);
+  const top = markH, bottom = h - 2;
+  const m = w * 0.12;
+  const sx = (w - 2 * m) / 5;
+  const fy = (bottom - top) / nFrets;
+  const r = Math.min(sx, fy) * dotScale;
+  const X = i => m + i * sx;
+
+  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`;
+  for (let f = 1; f <= nFrets; f++) {
+    const y = top + f * fy;
+    s += `<line x1="${X(0)}" x2="${X(5)}" y1="${y}" y2="${y}" stroke="${line}" stroke-opacity="${fretAlpha}" stroke-width="${lineW * 0.8}" stroke-linecap="round"/>`;
+  }
+  for (let i = 0; i < 6; i++) {
+    const sw = lineW * (1.35 - i * 0.08);
+    s += `<line x1="${X(i)}" x2="${X(i)}" y1="${top}" y2="${bottom}" stroke="${line}" stroke-width="${sw}"/>`;
+  }
+  s += `<line x1="${X(0) - lineW}" x2="${X(5) + lineW}" y1="${top}" y2="${top}" stroke="${line}" stroke-width="${nutW}" stroke-linecap="round"/>`;
+
+  if (baseFret > 1) {
+    s += `<text x="${X(0) - 8}" y="${top + fy * 0.55}" text-anchor="end" font-family="Instrument Sans, Inter, Noto Sans, sans-serif" font-weight="700" font-size="13" fill="${line}" fill-opacity="0.8">${baseFret}fr</text>`;
+  }
+
+  const my = markH * 0.42, mr = Math.min(r * 0.62, markH * 0.32);
+  frets.forEach((f, i) => {
+    if (f === 'x' || f === -1) {
+      const a = mr * 0.85;
+      s += `<path d="M${X(i) - a} ${my - a}L${X(i) + a} ${my + a}M${X(i) + a} ${my - a}L${X(i) - a} ${my + a}" stroke="${line}" stroke-width="${lineW}" stroke-linecap="round" stroke-opacity="0.75"/>`;
+    } else if (f === 0) {
+      s += `<circle cx="${X(i)}" cy="${my}" r="${mr}" fill="none" stroke="${line}" stroke-width="${lineW}"/>`;
+    }
+  });
+
+  if (barre) {
+    const relF = barre.fret - baseFret + 1;
+    const y = top + (relF - 0.5) * fy;
+    s += `<rect x="${X(barre.from) - r}" y="${y - r * 0.78}" width="${X(barre.to) - X(barre.from) + r * 2}" height="${r * 1.56}" rx="${r * 0.78}" fill="${dot}" fill-opacity="0.92"/>`;
+  }
+
+  frets.forEach((f, i) => {
+    if (typeof f === 'number' && f > 0) {
+      const relF = f - baseFret + 1;
+      if (relF < 1 || relF > nFrets) return;
+      const y = top + (relF - 0.5) * fy;
+      if (!barre || f !== barre.fret || i < barre.from || i > barre.to) {
+        s += `<circle cx="${X(i)}" cy="${y}" r="${r}" fill="${dot}"/>`;
+      }
+      const fn = esc(String(fingers[i] ?? '').slice(0, 2));
+      if (fn && fn !== '0') {
+        s += `<text x="${X(i)}" y="${y}" dy="0.36em" text-anchor="middle" font-family="Instrument Sans, Inter, Noto Sans, sans-serif" font-weight="700" font-size="${r * fingerScale}" fill="${dotText}">${fn}</text>`;
+      }
+    }
+  });
+  return s + '</svg>';
+}
+
+function arrowSVG(dir, color, w = 24, h = 40) {
+  const sw = 3.2;
+  const cx = w / 2, pad = sw, head = w * 0.34;
+  const p = dir === 'down'
+    ? `M${cx} ${pad}V${h - pad}M${cx - head} ${h - pad - head}L${cx} ${h - pad}L${cx + head} ${h - pad - head}`
+    : `M${cx} ${h - pad}V${pad}M${cx - head} ${pad + head}L${cx} ${pad}L${cx + head} ${pad + head}`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><path d="${p}" fill="none" stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+const AHEAD_ALPHA = [1, 0.80, 0.66, 0.54, 0.46, 0.38, 0.30];
+const PAST_ALPHA = 0.30;
+const MAX_DOTS = 256; // Per chord.
+const BEATS_PER_BAR = { '2/4': 2, '3/4': 3, '4/4': 4, '6/8': 6 };
+const HW_W = 1712;
+const NOW_X = HW_W * 0.28; // 479.36px -> full 4-beat bar visible to the left!
+
+let SONG = null;
+let CHORD_SVGS = {};
+let lastDiagramChord = '';
+
+window.loadSong = function(songData) {
+  SONG = songData;
+  CHORD_SVGS = Object.create(null);
+  lastDiagramChord = '';
+  const metaParts = [
+    `<b>${esc(SONG.title)}</b> — ${esc(SONG.artist)}`,
+    esc(SONG.keyLabel),
+    esc(SONG.capoLabel),
+    `${Math.round(SONG.bpm)} BPM`,
+  ].filter(Boolean);
+  document.getElementById('metaLine').innerHTML = metaParts.join(' · ');
+  // Pre-build all chord SVGs used in song
+  const names = new Set(SONG.events.map(e => e.c).filter(c => c && c !== 'N.C.'));
+  for (const name of names) {
+    CHORD_SVGS[name] = chordSVG(name, SONG.customChords);
+  }
+};
+
+function secToBeat(tSec) {
+  // Piecewise linear beat map if SONG.beatPoints exists, else uniform grid
+  if (SONG.beatPoints && SONG.beatPoints.length >= 2) {
+    const pts = SONG.beatPoints; // [{t, b}, ...] sorted by t
+    if (tSec <= pts[0].t) {
+      const rate = (pts[1].b - pts[0].b) / (pts[1].t - pts[0].t);
+      return pts[0].b + (tSec - pts[0].t) * rate;
+    }
+    for (let i = 0; i < pts.length - 1; i++) {
+      if (tSec <= pts[i + 1].t) {
+        const frac = (tSec - pts[i].t) / (pts[i + 1].t - pts[i].t);
+        return pts[i].b + frac * (pts[i + 1].b - pts[i].b);
+      }
+    }
+    const last = pts[pts.length - 1], prev = pts[pts.length - 2];
+    const rate = (last.b - prev.b) / (last.t - prev.t);
+    return last.b + (tSec - last.t) * rate;
+  }
+  const beatSec = 60.0 / SONG.bpm;
+  return (tSec - SONG.bar1StartSec) / beatSec;
+}
+
+window.renderAtTime = function(tSec) {
+  if (!SONG) return;
+  const nowBeat = secToBeat(tSec);
+  const PPB = num(SONG.ppb, 1, 1000, 96); // px per beat (e.g. 96 for 4/4, 72 for 6/8)
+  const EVENTS = SONG.events;
+
+  // 1. Find active chord event
+  let activeIdx = -1;
+  for (let i = 0; i < EVENTS.length; i++) {
+    if (nowBeat >= EVENTS[i].b && nowBeat < EVENTS[i].b + EVENTS[i].n) {
+      activeIdx = i;
+      break;
+    }
+  }
+  const activeEvent = activeIdx >= 0 ? EVENTS[activeIdx] : null;
+
+  // Determine diagram chord (show first upcoming chord during count-in)
+  let diagramChord = '';
+  if (activeEvent && activeEvent.c !== 'N.C.') {
+    diagramChord = activeEvent.c;
+  } else if (nowBeat < EVENTS[0].b) {
+    const firstValid = EVENTS.find(e => e.c !== 'N.C.');
+    diagramChord = firstValid ? firstValid.c : '';
+  } else {
+    // Keep last valid chord if brief N.C. / stop
+    for (let i = EVENTS.length - 1; i >= 0; i--) {
+      if (EVENTS[i].b <= nowBeat && EVENTS[i].c !== 'N.C.') {
+        diagramChord = EVENTS[i].c;
+        break;
+      }
+    }
+  }
+
+  // 2. Active section label
+  let secLabel = nowBeat < 0 ? 'Count-In' : 'Intro';
+  for (const e of EVENTS) {
+    if (e.section && nowBeat >= e.b) secLabel = e.section;
+  }
+  document.getElementById('secLabel').textContent = secLabel;
+
+  // 3. Diagram
+  const diagEl = document.getElementById('diagram');
+  if (diagramChord && CHORD_SVGS[diagramChord]) {
+    if (diagramChord !== lastDiagramChord) {
+      diagEl.innerHTML = CHORD_SVGS[diagramChord];
+      lastDiagramChord = diagramChord;
+    }
+    diagEl.style.opacity = activeEvent && activeEvent.c === 'N.C.' ? '0.25' : '0.62';
+  } else {
+    diagEl.innerHTML = '';
+    lastDiagramChord = '';
+  }
+
+  // 4. Airy Rail Highway (anchored chord names — NEVER sliding!)
+  const track = document.getElementById('track');
+  let hwHTML = '<div class="rail"></div>';
+  const refIdx = activeIdx >= 0 ? activeIdx : 0;
+  const dotStep = num(SONG.beatsPerDot, 0.25, 16, 1);
+
+  for (let i = 0; i < EVENTS.length; i++) {
+    const e = EVENTS[i];
+    const x0 = NOW_X + (e.b - nowBeat) * PPB;
+    const x1 = NOW_X + (e.b + e.n - nowBeat) * PPB;
+    if (x1 < -140 || x0 > HW_W + 140) continue;
+
+    const isActive = (i === activeIdx);
+    const ahead = i - refIdx;
+    const isPast = (activeIdx >= 0 ? ahead < 0 : false);
+    const alpha = isPast ? PAST_ALPHA : AHEAD_ALPHA[Math.min(Math.max(ahead, 0), AHEAD_ALPHA.length - 1)];
+
+    const segW = x1 - x0;
+    let beatsHTML = '';
+    const lastDot = Math.min(e.n, MAX_DOTS * dotStep);
+    for (let k = 0; k < lastDot; k += dotStep) {
+      const bx = k * PPB;
+      const isLit = isActive && (e.b + k <= nowBeat);
+      const isDown = (k === 0) || (SONG.timeSig === '6/8' && k === 3);
+      beatsHTML += `<i class="beat${isDown ? ' down' : ''}${isLit ? ' lit' : ''}" style="left:${bx.toFixed(1)}px"></i>`;
+    }
+
+    const displayChord = e.c === 'N.C.' ? '—' : e.c;
+    const isCompact = displayChord.length >= 3;
+    const secHTML = e.section ? `<span class="section">${esc(e.section)}</span>` : '';
+    const progHTML = isActive
+      ? `<i class="progress" style="width:${Math.max(0, Math.min(segW, NOW_X - x0)).toFixed(1)}px"></i>`
+      : '';
+
+    hwHTML += `<div class="seg${isActive ? ' active' : ''}${isPast ? ' past' : ''}" style="left:${x0.toFixed(1)}px;width:${segW.toFixed(1)}px;--a:${alpha}">` +
+      beatsHTML +
+      `<b class="name${isCompact ? ' compact' : ''}">${esc(displayChord)}</b>` +
+      secHTML +
+      progHTML +
+      `</div>`;
+  }
+  track.innerHTML = hwHTML;
+
+  // 5. Pure Fraunces Whole-Line Evenly Lit Lyrics
+  const lyricsEl = document.getElementById('lyrics');
+  const lines = SONG.lyrics || [];
+  let curIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (tSec >= lines[i].startSec && tSec < lines[i].endSec) {
+      curIdx = i;
+      break;
+    }
+  }
+  let curText = '', nextText = '', isSoft = false;
+  if (curIdx >= 0) {
+    curText = lines[curIdx].text;
+    isSoft = !!lines[curIdx].soft;
+    nextText = lines[curIdx + 1] ? lines[curIdx + 1].text : '';
+  } else {
+    // Between lyric lines: find next upcoming line
+    const upcoming = lines.find(l => l.startSec > tSec);
+    if (upcoming) {
+      curText = '';
+      nextText = upcoming.text;
+    }
+  }
+
+  const len = curText.length;
+  const fSize = len > 52 ? 44 : len > 45 ? 48 : len > 38 ? 54 : 60;
+  const nextLen = nextText.length;
+  const nextSize = nextLen > 56 ? 28 : 33;
+
+  if (curText) {
+    lyricsEl.innerHTML =
+      `<div class="lyric${isSoft ? ' soft-line' : ''}" style="font-size:${fSize}px">${esc(curText)}</div>` +
+      (nextText ? `<div class="next" style="font-size:${nextSize}px">${esc(nextText)}</div>` : '');
+  } else if (nextText) {
+    lyricsEl.innerHTML =
+      `<div class="lyric soft-line" style="font-size:44px;opacity:0.42">♪</div>` +
+      `<div class="next" style="font-size:${nextSize}px">${esc(nextText)}</div>`;
+  } else {
+    lyricsEl.innerHTML = '';
+  }
+
+  // 6. Animated Beat-Synced Strumming Cue
+  const strumEl = document.getElementById('strum');
+  const patterns = SONG.strumPatterns || {};
+  if (!activeEvent) {
+    const countBeats = lookUp(BEATS_PER_BAR, SONG.timeSig) || 4; // Counts in one bar.
+    if (nowBeat < 0 && nowBeat >= -countBeats) {
+      strumEl.className = countBeats === 6 ? 'strum med' : 'strum';
+      const ciBeat = Math.floor(nowBeat + countBeats);
+      let html = '';
+      for (let k = 0; k < countBeats; k++) {
+        const isOn = k === ciBeat;
+        const isDone = k < ciBeat;
+        html += `<div class="b${isDone ? ' done' : ''}${isOn ? ' on' : ''}"><div class="g"><div class="dot"></div></div><small>${k + 1}</small></div>`;
+      }
+      strumEl.innerHTML = html;
+    } else {
+      strumEl.innerHTML = '';
+    }
+  } else {
+    const mode = activeEvent.strum || (activeEvent.c === 'N.C.' ? 'stop' : (activeEvent.letRing ? 'ring' : (SONG.timeSig === '6/8' ? 'waltz6' : (activeEvent.n <= 2 ? 'twoBeat' : 'fourBeat'))));
+    if (mode === 'ring') {
+      strumEl.className = 'strum';
+      const localBeat = nowBeat - activeEvent.b;
+      const isHit = localBeat < 0.6;
+      const col = isHit ? '#F3B66A' : 'rgba(255,248,238,0.55)';
+      strumEl.innerHTML = `<div class="ring-wrap">${arrowSVG('down', col, 24, 40)}<span class="ring-lbl">Let Ring</span></div>`;
+    } else if (mode === 'stop') {
+      strumEl.className = 'strum';
+      strumEl.innerHTML = `<div class="ring-wrap"><span class="ring-lbl" style="color:rgba(255,248,238,0.45)">Rest · Mute</span></div>`;
+    } else {
+      // Built-in patterns or custom song pattern
+      const pat = lookUp(patterns, mode) || lookUp(DEFAULT_PATTERNS, mode) || DEFAULT_PATTERNS.fourBeat;
+      const slots = pat.slots;
+      const cycleBeats = pat.cycleBeats;
+      const localBeat = ((nowBeat - activeEvent.b) % cycleBeats + cycleBeats) % cycleBeats;
+      const activeSlot = Math.min(slots.length - 1, Math.max(0, Math.floor((localBeat / cycleBeats) * slots.length)));
+      strumEl.className = slots.length >= 7 ? 'strum wide' : (slots.length >= 5 ? 'strum med' : 'strum');
+      const aw = slots.length >= 7 ? 20 : 24;
+      const ah = slots.length >= 7 ? 36 : 40;
+      let html = '';
+      slots.forEach((sl, idx) => {
+        const isOn = idx === activeSlot;
+        const isDone = idx < activeSlot;
+        const col = isOn ? '#F3B66A' : '#FFF8EE';
+        const glyph = sl.dir === 'dot' ? '<div class="dot"></div>' : arrowSVG(sl.dir, col, aw, ah);
+        html += `<div class="b${isDone ? ' done' : ''}${isOn ? ' on' : ''}"><div class="g">${glyph}</div><small>${esc(sl.lbl)}</small></div>`;
+      });
+      strumEl.innerHTML = html;
+    }
+  }
+};
+
+const DEFAULT_PATTERNS = {
+  twoBeat: {
+    cycleBeats: 2,
+    slots: [
+      { dir: 'down', lbl: '1' }, { dir: 'dot', lbl: '&' },
+      { dir: 'down', lbl: '2' }, { dir: 'up',  lbl: '&' },
+    ],
+  },
+  fourBeat: {
+    cycleBeats: 4,
+    slots: [
+      { dir: 'down', lbl: '1' }, { dir: 'dot',  lbl: '&' },
+      { dir: 'down', lbl: '2' }, { dir: 'up',   lbl: '&' },
+      { dir: 'dot',  lbl: '3' }, { dir: 'up',   lbl: '&' },
+      { dir: 'down', lbl: '4' }, { dir: 'up',   lbl: '&' },
+    ],
+  },
+  driving4: {
+    cycleBeats: 4,
+    slots: [
+      { dir: 'down', lbl: '1' }, { dir: 'up',   lbl: '&' },
+      { dir: 'down', lbl: '2' }, { dir: 'up',   lbl: '&' },
+      { dir: 'down', lbl: '3' }, { dir: 'up',   lbl: '&' },
+      { dir: 'down', lbl: '4' }, { dir: 'up',   lbl: '&' },
+    ],
+  },
+  waltz6: {
+    cycleBeats: 6,
+    slots: [
+      { dir: 'down', lbl: '1' }, { dir: 'down', lbl: '2' }, { dir: 'up',   lbl: '3' },
+      { dir: 'down', lbl: '4' }, { dir: 'down', lbl: '5' }, { dir: 'up',   lbl: '6' },
+    ],
+  },
+  soft4: {
+    cycleBeats: 4,
+    slots: [
+      { dir: 'down', lbl: '1' }, { dir: 'dot',  lbl: '2' },
+      { dir: 'down', lbl: '3' }, { dir: 'dot',  lbl: '4' },
+    ],
+  },
+};
+</script>
+</body>
+</html>

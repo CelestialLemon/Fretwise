@@ -19,6 +19,18 @@ enum class Level(val label: String, val softCap: Int?) {
     val previous: Level? get() = entries.getOrNull(ordinal - 1)
 }
 
+/** The parts of a [SongChart] that are copied into the songs linked to it. */
+@Serializable
+data class ChartFacts(
+    val bpm: Int? = null,
+    val capoLabel: String = "",
+    val keyLabel: String = "",
+    val timeSig: String = "",
+    val chords: List<String> = emptyList(),
+)
+
+fun SongChart.facts() = ChartFacts(roundedBpm, capoLabel, keyLabel, timeSig, uniqueChords())
+
 @Serializable
 data class Song(
     val id: String,
@@ -35,7 +47,7 @@ data class Song(
     val addedAt: Long,
     /** Every day this song was practiced, as ISO dates, ascending, no repeats. */
     val practiced: List<String> = emptyList(),
-    /** Optional id of a bundled play-along chart (matches `assets/charts/<id>.json`). */
+    /** Optional id of a play-along chart, bundled or imported (matches `<id>.json`). */
     val chartId: String? = null,
     /** e.g. "Capo 2" or "No capo". */
     val capoLabel: String = "",
@@ -47,6 +59,8 @@ data class Song(
     val chords: List<String> = emptyList(),
     /** Optional persisted URI to a local play-along video file for this song. */
     val videoUri: String = "",
+    /** What the chart said when it was last applied to this song. Null for songs saved before this was recorded. */
+    val syncedChart: ChartFacts? = null,
 ) {
     val practiceCount: Int get() = practiced.size
     val lastPracticed: LocalDate? get() = practiced.lastOrNull()?.let(LocalDate::parse)
@@ -137,45 +151,69 @@ fun youtubeUrl(song: Song): String {
     return "https://www.youtube.com/results?search_query=" + java.net.URLEncoder.encode(query, "UTF-8")
 }
 
-/** Result of merging bundled play-along [SongChart]s into an existing repertoire list. */
+/**
+ * Copies [chart]'s facts into a song linked to it, and records them in [Song.syncedChart]. A value is replaced only
+ * while it still equals the one copied last time, so anything the user changed or cleared is kept.
+ *
+ * The last copied facts are stored with the song rather than taken from the old chart, because the song may be older
+ * than that chart, e.g. after restoring a backup.
+ *
+ * @param previous the old chart, for a song without recorded facts. Its blank values are filled in too.
+ */
+private fun Song.withChart(chart: SongChart, previous: SongChart?): Song {
+    val new = chart.facts()
+    val old = syncedChart ?: previous?.facts()
+    val fillBlanks = syncedChart == null
+    fun <T> merge(current: T, isBlank: Boolean, fact: (ChartFacts) -> T): T =
+        if ((fillBlanks && isBlank) || (old != null && current == fact(old))) fact(new) else current
+    return copy(
+        bpm = merge(bpm, bpm == null) { it.bpm },
+        capoLabel = merge(capoLabel, capoLabel.isBlank()) { it.capoLabel },
+        keyLabel = merge(keyLabel, keyLabel.isBlank()) { it.keyLabel },
+        timeSig = merge(timeSig, timeSig.isBlank()) { it.timeSig },
+        chords = merge(chords, chords.isEmpty()) { it.chords },
+        syncedChart = new,
+    )
+}
+
+/** Result of merging play-along [SongChart]s into an existing repertoire list. */
 data class BundledMergeResult(
     val songs: List<Song>,
     val added: Int,
     val linked: Int,
+    /** Ids of the charts that changed a song already linked to them. */
+    val revised: Set<String>,
 )
 
 /**
  * Merges [charts] into [existing] without ever creating duplicate song IDs or hijacking an
  * already-linked song that was renamed:
- * 1. First match existing songs strictly by `chartId == chart.id`.
+ * 1. First match existing songs strictly by `chartId == chart.id`, and carry over what changed in the chart.
  * 2. Only for charts still unmatched, match unlinked songs (`chartId.isNullOrBlank()`) by title.
  * 3. Append any remaining charts using a guaranteed-unique song ID.
+ *
+ * [previous] holds the charts by id as they were before this sync; see [withChart].
  */
-fun mergeBundledCharts(existing: List<Song>, charts: List<SongChart>, now: Long): BundledMergeResult {
+fun mergeBundledCharts(
+    existing: List<Song>,
+    charts: List<SongChart>,
+    now: Long,
+    previous: Map<String, SongChart> = emptyMap(),
+): BundledMergeResult {
     val updated = existing.toMutableList()
     val usedIds = updated.mapTo(mutableSetOf()) { it.id }
+    val chartsById = charts.associateBy { it.id }
     val matchedChartIds = mutableSetOf<String>()
+    val revised = mutableSetOf<String>()
     var linked = 0
     var added = 0
 
     // Pass 1: exact chartId match (never hijack a song already linked to another chart).
-    for (chart in charts) {
-        val idx = updated.indexOfFirst { it.chartId == chart.id }
-        if (idx >= 0) {
-            matchedChartIds += chart.id
-            val current = updated[idx]
-            val refreshed = current.copy(
-                bpm = current.bpm ?: chart.roundedBpm,
-                capoLabel = current.capoLabel.ifBlank { chart.capoLabel },
-                keyLabel = current.keyLabel.ifBlank { chart.keyLabel },
-                timeSig = current.timeSig.ifBlank { chart.timeSig },
-                chords = current.chords.ifEmpty { chart.uniqueChords() },
-            )
-            if (refreshed != current) {
-                updated[idx] = refreshed
-                linked++
-            }
-        }
+    for ((idx, song) in existing.withIndex()) {
+        val chart = chartsById[song.chartId] ?: continue
+        matchedChartIds += chart.id
+        updated[idx] = song.withChart(chart, previous[chart.id])
+        if (updated[idx].copy(syncedChart = song.syncedChart) != song) revised += chart.id
     }
 
     // Pass 2: link unlinked songs by title + compatible artist, or append missing charts with unique IDs.
@@ -187,15 +225,7 @@ fun mergeBundledCharts(existing: List<Song>, charts: List<SongChart>, now: Long)
                 (it.artist.isBlank() || chart.artist.isBlank() || it.artist.equals(chart.artist, ignoreCase = true))
         }
         if (titleMatch >= 0) {
-            val current = updated[titleMatch]
-            updated[titleMatch] = current.copy(
-                chartId = chart.id,
-                bpm = current.bpm ?: chart.roundedBpm,
-                capoLabel = current.capoLabel.ifBlank { chart.capoLabel },
-                keyLabel = current.keyLabel.ifBlank { chart.keyLabel },
-                timeSig = current.timeSig.ifBlank { chart.timeSig },
-                chords = current.chords.ifEmpty { chart.uniqueChords() },
-            )
+            updated[titleMatch] = updated[titleMatch].copy(chartId = chart.id, syncedChart = null).withChart(chart, previous = null)
             linked++
         } else {
             val preferredId = "chart-${chart.id}"
@@ -205,20 +235,15 @@ fun mergeBundledCharts(existing: List<Song>, charts: List<SongChart>, now: Long)
                 id = uniqueId,
                 title = chart.title,
                 artist = chart.artist,
-                bpm = chart.roundedBpm,
                 level = Level.L1,
                 levelSince = now + idx,
                 addedAt = now + idx,
                 chartId = chart.id,
-                capoLabel = chart.capoLabel,
-                keyLabel = chart.keyLabel,
-                timeSig = chart.timeSig,
-                chords = chart.uniqueChords(),
-            )
+            ).withChart(chart, previous = null)
             added++
         }
     }
-    return BundledMergeResult(updated, added, linked)
+    return BundledMergeResult(updated, added, linked, revised)
 }
 
 object BackupFormat {

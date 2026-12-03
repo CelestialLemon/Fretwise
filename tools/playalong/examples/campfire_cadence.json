@@ -1,0 +1,22 @@
+{
+  "id": "campfire_cadence",
+  "title": "Campfire Cadence",
+  "artist": "Fretwise Example",
+  "keyLabel": "Key of G",
+  "capoLabel": "No capo",
+  "bpm": 120,
+  "bar1StartSec": 2,
+  "timeSig": "4/4",
+  "durationSec": 18,
+  "outputFilename": "Campfire Cadence (Play-Along).mp4",
+  "events": [
+    { "c": "G", "b": 0, "n": 4, "section": "Verse" },
+    { "c": "Em", "b": 4, "n": 4 },
+    { "c": "C", "b": 8, "n": 4 },
+    { "c": "D", "b": 12, "n": 4 },
+    { "c": "G", "b": 16, "n": 4, "section": "Chorus" },
+    { "c": "C", "b": 20, "n": 2 },
+    { "c": "D", "b": 22, "n": 2 },
+    { "c": "G", "b": 24, "n": 8, "section": "Outro", "letRing": true }
+  ]
+}

@@ -24,14 +24,6 @@ data class ChordEvent(
 @Serializable
 data class BeatPoint(val t: Double, val b: Double)
 
-@Serializable
-data class LyricLine(
-    val startSec: Double,
-    val endSec: Double,
-    val text: String,
-    val soft: Boolean = false,
-)
-
 /** A navigable section of a song derived from its [ChordEvent] markers. */
 data class SongSection(
     val index: Int,
@@ -57,7 +49,8 @@ data class ProgressionStep(
 )
 
 /**
- * Parsed play-along chart (same schema as `guitar-playalong/songs/<id>.json`).
+ * Parsed play-along chart. `tools/playalong/README.md` documents the schema; lyrics and other renderer-only
+ * fields are ignored here, so they never reach the app's storage.
  */
 @Serializable
 data class SongChart(
@@ -72,7 +65,6 @@ data class SongChart(
     val durationSec: Double = 0.0,
     val outputFilename: String = "",
     val events: List<ChordEvent> = emptyList(),
-    val lyrics: List<LyricLine> = emptyList(),
     val beatPoints: List<BeatPoint> = emptyList(),
 ) {
     val roundedBpm: Int get() = bpm.roundToInt().coerceIn(30, 250)
