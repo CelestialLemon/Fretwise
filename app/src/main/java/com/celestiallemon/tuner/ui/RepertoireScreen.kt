@@ -51,6 +51,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.ImportExport
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -122,6 +124,10 @@ class RepertoireActions(
     val cancelImport: () -> Unit = {},
     val openMetronome: (Song?) -> Unit = {},
     val openChords: (Song?) -> Unit = {},
+    /** Standalone 1-minute chord changes (not tied to a song). */
+    val openChordChanges: () -> Unit = {},
+    /** Standalone strumming patterns and play-along. */
+    val openStrumming: () -> Unit = {},
     val openPlayAlong: (Song) -> Unit = {},
     val setVideoFolder: (android.net.Uri) -> Unit = {},
     val importBundled: () -> Unit = {},
@@ -221,6 +227,8 @@ fun RepertoireScreen(
                         metronomePlaying = metronomePlaying,
                         onChords = { actions.openChords(null) },
                         onMetronome = { actions.openMetronome(null) },
+                        onChordChanges = actions.openChordChanges,
+                        onStrumming = actions.openStrumming,
                         modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
@@ -266,6 +274,8 @@ fun RepertoireScreen(
                         actions.openChords(nextUp)
                     },
                     onMetronome = { actions.openMetronome(null) },
+                    onChordChanges = actions.openChordChanges,
+                    onStrumming = actions.openStrumming,
                     modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
@@ -389,25 +399,47 @@ private fun PracticeToolsRow(
     metronomePlaying: Boolean,
     onChords: () -> Unit,
     onMetronome: () -> Unit,
+    onChordChanges: () -> Unit,
+    onStrumming: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        PracticeToolCard(
-            icon = Icons.Rounded.GridView,
-            title = "Chords",
-            subtitle = "Diagrams & drills",
-            badge = null,
-            onClick = onChords,
-            modifier = Modifier.weight(1f),
-        )
-        PracticeToolCard(
-            icon = Icons.Rounded.Metronome,
-            title = "Metronome",
-            subtitle = "$metronomeBpm BPM · $metronomeSignature",
-            badge = if (metronomePlaying) ({ PlayingDot() }) else null,
-            onClick = onMetronome,
-            modifier = Modifier.weight(1f),
-        )
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PracticeToolCard(
+                icon = Icons.Rounded.GridView,
+                title = "Chords",
+                subtitle = "Diagrams & drills",
+                badge = null,
+                onClick = onChords,
+                modifier = Modifier.weight(1f),
+            )
+            PracticeToolCard(
+                icon = Icons.Rounded.Metronome,
+                title = "Metronome",
+                subtitle = "$metronomeBpm BPM · $metronomeSignature",
+                badge = if (metronomePlaying) ({ PlayingDot() }) else null,
+                onClick = onMetronome,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PracticeToolCard(
+                icon = Icons.Rounded.Timer,
+                title = "Chord changes",
+                subtitle = "1-minute drill",
+                badge = null,
+                onClick = onChordChanges,
+                modifier = Modifier.weight(1f),
+            )
+            PracticeToolCard(
+                icon = Icons.Rounded.ImportExport,
+                title = "Strumming",
+                subtitle = "Patterns & play-along",
+                badge = null,
+                onClick = onStrumming,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 

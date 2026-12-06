@@ -8,6 +8,30 @@ import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
 
+/**
+ * Decides which frames start a beat. Each beat is due one period (at the current tempo) after the previous one, so
+ * tempo changes apply at once. The period is kept exact (fractional), not rounded down to whole frames: rounding
+ * made every beat up to a frame early, so the clicks ran slightly faster than the BPM on screen and drifted
+ * against anything timed by the real clock (70 BPM lost 60 frames, 1.25 ms, per minute).
+ */
+internal class BeatClock(private val sampleRate: Int) {
+    private var lastBeat = -1.0
+
+    fun period(bpm: Int): Double = sampleRate * 60.0 / bpm.coerceAtLeast(1)
+
+    fun periodFrames(bpm: Int): Long = Math.round(period(bpm)).coerceAtLeast(1L)
+
+    /** Call once for every frame, in order. True if a beat starts at [frame]. */
+    fun tick(frame: Long, bpm: Int): Boolean {
+        val due = if (lastBeat < 0) 0.0 else lastBeat + period(bpm)
+        // A hair of tolerance, so a beat due at 2880000.0000000005 isn't pushed a whole frame late by rounding.
+        if (frame < due - 1e-6) return false
+        // Keep the exact beat time, unless a tempo jump left it more than a frame behind: then start from now.
+        lastBeat = if (frame - due >= 1.0) frame.toDouble() else due
+        return true
+    }
+}
+
 /** Beat emphasis: the first beat of a bar, a secondary accent (beat 4 of 6/8), or a plain beat. */
 enum class Accent { Strong, Medium, Normal }
 
@@ -134,7 +158,7 @@ class MetronomeEngine {
             .build()
         val chunk = FloatArray(256)
         var written = 0L
-        var lastBeat = -1L
+        val clock = BeatClock(sampleRate)
         var serial = 0L
         var beatInBar = 0
         var sound: FloatArray? = null
@@ -150,11 +174,9 @@ class MetronomeEngine {
                 var i = 0
                 while (i < chunk.size) {
                     val frame = written + i
-                    // Measured from the previous beat with the current tempo, so tempo changes apply at once.
-                    val periodFrames = (sampleRate * 60.0 / bpm).toLong().coerceAtLeast(1L)
-                    val due = if (lastBeat < 0) 0L else lastBeat + periodFrames
-                    if (frame >= due) {
-                        lastBeat = frame
+                    val tempo = bpm
+                    if (clock.tick(frame, tempo)) {
+                        val periodFrames = clock.periodFrames(tempo)
                         if (restartBar) {
                             restartBar = false
                             beatInBar = 0

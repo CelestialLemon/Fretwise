@@ -1,13 +1,16 @@
 # Fretwise
 
 A guitar practice app for Android with a two-tab flow — **Tuner** → **Practice** — combining a pitch-detecting tuner,
-daily repertoire planning, song-aware chord drills, a metronome, and landscape play-along video guides.
+daily repertoire planning, song-aware chord drills, 1-minute chord-change and strumming drills, a metronome, and
+landscape play-along video guides.
 
 <p>
   <img src="docs/screenshots/2-flat.png" width="220" alt="Tuning the A string, 38 cents flat">
   <img src="docs/screenshots/10-repertoire.png" width="220" alt="Practice tab with today's set and quick tools">
   <img src="docs/screenshots/12-chords.png" width="220" alt="Song-aware chord practice and strumming drill">
   <img src="docs/screenshots/9-metronome.png" width="220" alt="Metronome at 92 BPM in 6/8">
+  <img src="docs/screenshots/14-chord-changes-drill.png" width="220" alt="1-minute chord-change drill on D, G next">
+  <img src="docs/screenshots/15-strumming.png" width="220" alt="Strumming pattern editor while playing along">
 </p>
 
 ## Tuner
@@ -27,6 +30,16 @@ confuse pitch detection) or when the app leaves the screen. See `metronome/`.
 
 - **Repertoire:** Songs move through four levels by hand: **L1** (just picked up) → **L2** → **L3** → **Memory**. L1–L3 have soft caps (3/3/4) that warn without blocking. Each day the app picks the least recently practiced song from every level; tick them off or swap one for another song in its level. Bundled play-along song charts live in `app/src/main/assets/charts/` and seed automatically on first launch (or via `⋮ → Sync play-along songs`). The same Sync action imports new songs from the phone's video folder, so adding one doesn't need a new APK. Data lives in `files/repertoire.json` with `⋮ → Export/Import` JSON backups. See `repertoire/` and `playalong/`.
 - **Chord Practice:** Open from any song (or Quick Tools) for fretboard diagrams, metronome-paced progression and 2-chord transition drills with beat-synced strumming arrows, a 1-minute chord-change timer, and one-tap handoff to the song's play-along video. See `ui/ChordPracticeScreen.kt`.
+- **Chord changes:** Pick two to eight chords, set a BPM, and run a 1-minute drill. After a one-bar count-in, the
+  chord changes on every beat and loops through your chords in order. The screen shows the chord to play, the next one,
+  a beat pulse and the time left. You don't tap anything and the microphone stays off. After exactly 60 s of audio
+  you get a summary and a one-tap restart. Clicks, visuals and the clock all come from one sample-accurate audio
+  stream, so the BPM you see is the BPM you hear. See `practice/ChordChanges.kt` and `ui/ChordChangesScreen.kt`.
+- **Strumming:** Build a pattern from down, up and rest strokes in 8ths or 16ths over 2–4 beats, or start from a
+  preset. **Listen** plays it with synthesized strums; down and up sound different and rests are silent. **Play
+  along** adds a count-in and a click under quieter guide strums, and the highlighted slot follows the audio. Patterns
+  are saved to `files/strum_patterns.json`. A damaged file is set aside, never overwritten. See
+  `practice/Strumming.kt` and `ui/StrummingScreen.kt`.
 - **Play-Along Video Player:** Full-screen landscape Media3 player with capo reminder, pitch-preserved speed control (`0.5×`–`1.0×`), section jumper chips, section looping, and direct "Practiced today" marking. Copy a song to the phone with `tools/playalong/playalong.mjs push` (no reinstall needed), or pick your phone's video folder once via `⋮ → Video folder`. `scripts/push_videos.sh` copies a whole folder of videos at once. See `PlayAlongActivity.kt`.
 - **Adding a song:** [tools/playalong/README.md](tools/playalong/README.md) covers the whole way from a recording to a play-along on the phone.
 
