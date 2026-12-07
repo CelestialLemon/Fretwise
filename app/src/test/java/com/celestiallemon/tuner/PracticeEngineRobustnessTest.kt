@@ -156,6 +156,112 @@ class PracticeEngineRobustnessTest {
         engine.stop()
     }
 
+    @Test
+    fun concurrentStartCallsLeaveOnlyTheWinnerRunningAndZeroOrphans() {
+        val sinks = FakeSinks { FakeSink(blockAfterWrites = 2) }
+        val engine = PracticeEngine(sr, sinks)
+
+        fun raceCallers(count: Int): List<Long> {
+            val ready = CountDownLatch(count)
+            val go = CountDownLatch(1)
+            val ids = LongArray(count)
+            val calls = List(count) { Calls() }
+            val callers = List(count) { i ->
+                Thread {
+                    ready.countDown()
+                    go.await()
+                    ids[i] = engine.start(loop(), 60 + i, calls[i].onFinished, calls[i].onFailure)
+                }.apply { start() }
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS))
+            go.countDown()
+            callers.forEach { it.join(10_000) }
+            assertEquals("no callbacks during concurrent start", 0, calls.sumOf { it.finished.get() + it.failed.get() })
+            return ids.toList()
+        }
+
+        // Round 1: concurrent starts from idle.
+        val round1 = raceCallers(4)
+        val winner1 = round1.max()
+        assertTrue(engine.isRunning)
+        assertEquals(winner1, engine.sessionId)
+        assertTrue(waitUntil { sinks.made.any { !it.released && it.writing } })
+        assertEquals("only the winning sink stays open", 1, sinks.made.count { !it.released })
+        assertEquals(1, engine.openStreams)
+        assertEquals("never two sinks open at once", 1, sinks.maxOpen.get())
+
+        // Round 2: concurrent starts replacing an already running session.
+        val round2 = raceCallers(4)
+        val winner2 = round2.max()
+        assertTrue(winner2 > winner1)
+        assertTrue(engine.isRunning)
+        assertEquals(winner2, engine.sessionId)
+        assertTrue(waitUntil { sinks.made.any { !it.released && it.writing } })
+        assertEquals("still only one active sink", 1, sinks.made.count { !it.released })
+        assertEquals(1, engine.openStreams)
+        assertEquals(1, sinks.maxOpen.get())
+
+        // Stopping must cancel and release the winning sink with zero orphaned workers.
+        engine.stop()
+        assertFalse(engine.isRunning)
+        assertNull(engine.sessionId)
+        assertTrue(waitUntil { engine.openStreams == 0 && sinks.made.all { it.released } })
+        val workerNames = (round1 + round2).map { "practice-audio-$it" }.toSet()
+        assertTrue(
+            "zero orphaned practice-audio worker threads",
+            waitUntil { Thread.getAllStackTraces().keys.none { it.name in workerNames && it.isAlive } },
+        )
+    }
+
+    @Test
+    fun stopReturnsWithinJoinBoundWhenSinkIsStalledInRelease() {
+        val enteredRelease = CountDownLatch(1)
+        val allowRelease = CountDownLatch(1)
+        val index = AtomicInteger()
+        val sinks = FakeSinks {
+            if (index.getAndIncrement() == 0) {
+                FakeSink(
+                    failAfterWrites = 2,
+                    onRelease = {
+                        enteredRelease.countDown()
+                        allowRelease.await(10, TimeUnit.SECONDS)
+                    },
+                )
+            } else {
+                FakeSink(writeDelayMs = 2)
+            }
+        }
+        val engine = PracticeEngine(sr, sinks)
+        val calls = Calls()
+        try {
+            engine.start(loop(), 60, calls.onFinished, calls.onFailure)
+            assertTrue("worker entered sink.release()", enteredRelease.await(5, TimeUnit.SECONDS))
+
+            val t0 = System.nanoTime()
+            engine.stop()
+            val tookMs = (System.nanoTime() - t0) / 1_000_000
+
+            assertEquals("stop returned without waiting for stalled release()", 1L, allowRelease.count)
+            assertTrue("stop took $tookMs ms (expected bounded by StopJoinMs)", tookMs < PracticeEngine.StopJoinMs + 500)
+            assertFalse(engine.isRunning)
+            assertNull(engine.sessionId)
+
+            // Unblock release() and confirm cleanup finishes without firing callbacks or leaking the sink gate.
+            allowRelease.countDown()
+            assertTrue(waitUntil { sinks.made[0].released && engine.openStreams == 0 })
+            Thread.sleep(50)
+            assertEquals(0, calls.finished.get() + calls.failed.get())
+
+            engine.start(loop(), 60)
+            assertTrue(waitUntil { sinks.made.size == 2 && sinks.made[1].started })
+            engine.stop()
+            assertTrue(sinks.made[1].released)
+            assertEquals(0, engine.openStreams)
+        } finally {
+            allowRelease.countDown()
+        }
+    }
+
     // ---- #3 Short and empty writes, drain failure, start failure ---------------------------------------------------
 
     @Test
@@ -314,6 +420,132 @@ class PracticeEngineRobustnessTest {
         val far = 5L * sr
         assertEquals(far, c.heard(far, SinkTimestamp(500L, 5_000_000L), 5_000_000L, submitted = far + 1_000))
         assertNull(c.heard(null, null, 0L, submitted = 12_000))
+    }
+
+    @Test
+    fun presentationClockUnwraps32BitAudioTimestampWraparound() {
+        val clock = PresentationClock(sr)
+        val base = 0xFFFF_FE00L
+        clock.reset(base)
+        val t = 1_000_000_000L
+
+        // Before wrap: raw head at +384, timestamp 256 frames behind it.
+        assertEquals(128L, clock.heard(0xFFFF_FF80L, SinkTimestamp(0xFFFF_FE80L, t), t, submitted = 100_000L))
+        // Raw head has wrapped past 2^32 (+768), while timestamp is still just before the wrap (+384).
+        assertEquals(384L, clock.heard(0x0000_0100L, SinkTimestamp(0xFFFF_FF80L, t), t, submitted = 100_000L))
+        // Both raw head (+1280) and timestamp (+1024) have wrapped past 2^32.
+        assertEquals(1_024L, clock.heard(0x0000_0300L, SinkTimestamp(0x0000_0200L, t), t, submitted = 100_000L))
+
+        // Across many 32-bit wraps (> 2^32 total frames), wrapped 32-bit timestamps stay 64-bit monotonic.
+        var raw = 0x0000_0300L
+        var expectedHead = 1_280L
+        repeat(20) {
+            raw = (raw + 0x7000_0000L) and 0xFFFFFFFFL
+            expectedHead += 0x7000_0000L
+            val tsRaw = (raw - 4_800L) and 0xFFFFFFFFL
+            assertEquals(expectedHead - 4_800L, clock.heard(raw, SinkTimestamp(tsRaw, t), t, submitted = expectedHead + 1_000L))
+        }
+        assertTrue(expectedHead > 0x1_0000_0000L)
+
+        // End-to-end with PracticeEngine crossing a 32-bit wrap with output latency.
+        val now = AtomicLong(t)
+        val sinks = FakeSinks { FakeSink(manualHead = true, headBase = 0xFFFF_F000L, latencyFrames = 4_800L, clock = now::get) }
+        val engine = PracticeEngine(sr, sinks, nanoClock = now::get)
+        engine.start(loop(), 120)
+        assertTrue(waitUntil { sinks.made.isNotEmpty() && sinks.made[0].written.get() > 2L * sr })
+        val sink = sinks.made[0]
+        // At played = 6 000, rawHead has wrapped past 2^32 while timestamp (played - 4 800 = 1 200) has not wrapped yet.
+        sink.played = 6_000L
+        assertEquals(1_200L, engine.playhead()!!.headFrame)
+        // At played = 12 000, both rawHead and timestamp have wrapped past 2^32.
+        sink.played = 12_000L
+        assertEquals(7_200L, engine.playhead()!!.headFrame)
+        engine.stop()
+    }
+
+    @Test
+    fun futurePresentationTimestampProjectsBackwardAndDoesNotCompleteDrainEarly() {
+        val t0 = 1_000_000_000L
+
+        // <= 5 ms in the future: project backward cleanly instead of snapping to ts.framePosition.
+        val near = PresentationClock(sr)
+        near.reset(0)
+        assertEquals(
+            10_000L - 192L,
+            near.heard(10_000L, SinkTimestamp(10_000L, t0 + 4_000_000L), t0, submitted = 10_000L),
+        )
+
+        // > 5 ms in the future: project backward cleanly without falling back to raw head.
+        val far = PresentationClock(sr)
+        far.reset(0)
+        assertEquals(
+            10_000L - 2_400L,
+            far.heard(10_000L, SinkTimestamp(10_000L, t0 + 50_000_000L), t0, submitted = 10_000L),
+        )
+        // Clamped at >= 0 when framePosition is smaller than the backward projection.
+        val clampZero = PresentationClock(sr)
+        clampZero.reset(0)
+        assertEquals(
+            0L,
+            clampZero.heard(4_800L, SinkTimestamp(100L, t0 + 50_000_000L), t0, submitted = 4_800L),
+        )
+
+        // End-to-end drain check: neither > 5 ms nor <= 5 ms future presentation timestamps finish drain early.
+        val now = AtomicLong(t0)
+        val sinks = FakeSinks { FakeSink(manualHead = true, clock = now::get) }
+        val engine = PracticeEngine(sr, sinks, nanoClock = now::get)
+        val calls = Calls()
+        engine.start(ChordChangeScript(2, sounds, sr, seconds = 1), 240, calls.onFinished, calls.onFailure)
+        val endFrame = 2L * sr // 1s count-in + 1s active at 240 BPM
+        assertTrue(waitUntil { (sinks.made.singleOrNull()?.written?.get() ?: 0L) >= endFrame })
+        val sink = sinks.made.single()
+        sink.fixedTimestamp = SinkTimestamp(endFrame, t0 + 50_000_000L) // 50 ms in the future
+        sink.played = endFrame
+
+        Thread.sleep(40)
+        assertEquals("drain must not finish while presentation is 50 ms in the future", 0, calls.finished.get())
+        assertEquals(endFrame - 2_400L, engine.playhead()!!.headFrame)
+
+        // Advance to 4 ms before presentation (<= 5 ms): still must not finish early.
+        now.set(t0 + 46_000_000L)
+        Thread.sleep(40)
+        assertEquals("drain must not finish while presentation is 4 ms in the future", 0, calls.finished.get())
+        assertEquals(endFrame - 192L, engine.playhead()!!.headFrame)
+
+        // Advance to presentation time: drain finishes cleanly.
+        now.set(t0 + 50_000_000L)
+        assertTrue(calls.done.await(5, TimeUnit.SECONDS))
+        assertEquals(1, calls.finished.get())
+        assertEquals(0, calls.failed.get())
+    }
+
+    @Test
+    fun briefTimestampGapRetainsLastAnchorInsteadOfJumpingToRawHead() {
+        val clock = PresentationClock(sr)
+        clock.reset(0)
+        val t0 = 1_000_000_000L
+
+        // Establish a valid anchor 4 800 frames (100 ms) behind raw head.
+        assertEquals(5_200L, clock.heard(10_000L, SinkTimestamp(5_200L, t0), t0, submitted = 50_000L))
+        // Brief getTimestamp() gap (null) 20 ms later: extrapolate from anchor instead of jumping to rawHead (10 960).
+        assertEquals(6_160L, clock.heard(10_960L, null, t0 + 20_000_000L, submitted = 50_000L))
+        // Continued brief gap 50 ms later: still follows presentation timeline smoothly.
+        assertEquals(7_600L, clock.heard(12_400L, null, t0 + 50_000_000L, submitted = 50_000L))
+        // Next valid timestamp continues cleanly with no monotonic lock-out jump.
+        assertEquals(8_080L, clock.heard(12_880L, SinkTimestamp(8_080L, t0 + 60_000_000L), t0 + 60_000_000L, submitted = 50_000L))
+        // During a gap, extrapolation is still clamped to submitted frames.
+        assertEquals(15_000L, clock.heard(18_000L, null, t0 + 560_000_000L, submitted = 15_000L))
+        // After prolonged staleness (> MaxAgeNanos), fall back to raw head (clamped to submitted).
+        assertEquals(
+            20_000L,
+            clock.heard(20_000L, null, t0 + 60_000_000L + PresentationClock.MaxAgeNanos + 1L, submitted = 25_000L),
+        )
+
+        // A brief gap right after a future presentation timestamp also projects backward without jumping to raw head.
+        val futureClock = PresentationClock(sr)
+        futureClock.reset(0)
+        assertEquals(93_600L, futureClock.heard(96_000L, SinkTimestamp(96_000L, t0 + 50_000_000L), t0, submitted = 96_000L))
+        assertEquals(94_080L, futureClock.heard(96_000L, null, t0 + 10_000_000L, submitted = 96_000L))
     }
 
     @Test

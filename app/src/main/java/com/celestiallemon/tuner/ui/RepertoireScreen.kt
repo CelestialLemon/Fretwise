@@ -722,46 +722,47 @@ private fun DoneCheck(done: Boolean, level: Level, onToggle: () -> Unit) {
 private fun LevelHeader(level: Level, count: Int, expanded: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
     val rotation by animateFloatAsState(if (expanded) 0f else -90f, Motion.spatial(), label = "chevron")
     val over = level.softCap?.let { count - it }?.takeIf { it > 0 }
-    Row(
+    Column(
         modifier
             .fillMaxWidth()
             .padding(top = 12.dp)
             .clickable(onClickLabel = if (expanded) "Collapse ${level.label}" else "Expand ${level.label}", onClick = onToggle)
             .padding(start = 24.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(10.dp).clip(CircleShape).background(level.color))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(level.label, style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (count == 1) "1 song" else "$count songs",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 3.dp),
-                )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(level.color))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(level.label, style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (count == 1) "1 song" else "$count songs",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
+                }
+                Text(level.blurb, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(level.blurb, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(
+                Icons.Rounded.ExpandMore,
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp).rotate(rotation),
+            )
         }
         AnimatedVisibility(over != null, enter = scaleIn(Motion.pop()) + fadeIn(), exit = scaleOut() + fadeOut()) {
-            CapWarning(over ?: 0, level.softCap ?: 0)
+            CapWarning(over ?: 0, level.softCap ?: 0, modifier = Modifier.padding(start = 22.dp, top = 8.dp))
         }
-        Icon(
-            Icons.Rounded.ExpandMore,
-            null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 8.dp).rotate(rotation),
-        )
     }
 }
 
 /** Soft-cap warning: a level holds more songs than you can keep moving forward. Never blocks anything. */
 @Composable
-private fun CapWarning(over: Int, cap: Int) {
+private fun CapWarning(over: Int, cap: Int, modifier: Modifier = Modifier) {
     Row(
-        Modifier
+        modifier
             .clip(CircleShape)
             .background(Palette.Amber.copy(alpha = 0.14f))
             .padding(start = 8.dp, end = 10.dp, top = 4.dp, bottom = 4.dp)

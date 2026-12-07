@@ -313,7 +313,6 @@ class AudioTrackSink(sampleRate: Int) : PcmSink {
             .setBufferSizeInBytes(minBuffer.coerceAtLeast(1024) * 2)
             .build()
     }
-    private val stamp = AudioTimestamp()
 
     init {
         if (track.state != AudioTrack.STATE_INITIALIZED) {
@@ -330,6 +329,7 @@ class AudioTrackSink(sampleRate: Int) : PcmSink {
     override fun headPosition(): Long? = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrNull()
 
     override fun timestamp(): SinkTimestamp? = runCatching {
+        val stamp = AudioTimestamp()
         if (track.getTimestamp(stamp)) SinkTimestamp(stamp.framePosition, stamp.nanoTime) else null
     }.getOrNull()
 
@@ -356,6 +356,9 @@ class PresentationClock(private val sampleRate: Int) {
     private var lastRaw = 0L
     private var head = 0L
     private var heard = 0L
+    private var hasAnchor = false
+    private var anchorFrame = 0L
+    private var anchorNanoTime = 0L
 
     /** Starts counting from [rawHead], the head when the stream started. */
     fun reset(rawHead: Long?) {
@@ -363,6 +366,9 @@ class PresentationClock(private val sampleRate: Int) {
         lastRaw = baseRaw
         head = 0L
         heard = 0L
+        hasAnchor = false
+        anchorFrame = 0L
+        anchorNanoTime = 0L
     }
 
     /** Frames consumed since [reset], from a raw 32-bit head reading. */
@@ -371,24 +377,53 @@ class PresentationClock(private val sampleRate: Int) {
         val delta = (raw - lastRaw) and Mask
         // A forward step, possibly across the wrap. A "step" of more than half the range is the counter going
         // backwards (a flush or a route change): hold the position and follow on from the new value.
-        if (delta < HalfRange) head += delta
+        if (delta < HalfRange) {
+            head += delta
+        } else {
+            hasAnchor = false
+        }
         lastRaw = raw
         return head
+    }
+
+    private fun extrapolate(frame: Long, nanoTime: Long, nowNanos: Long): Long? {
+        val age = nowNanos - nanoTime
+        return when {
+            age in 0L..MaxAgeNanos -> frame + (age * sampleRate) / 1_000_000_000L
+            age in -MaxFutureNanos until 0L -> (frame - ((-age) * sampleRate) / 1_000_000_000L).coerceAtLeast(0L)
+            else -> null
+        }
     }
 
     /** The frame being heard at [nowNanos], or null if the position is unknown. */
     fun heard(rawHead: Long?, timestamp: SinkTimestamp?, nowNanos: Long, submitted: Long): Long? {
         if (rawHead == null) return null
-        val consumed = head(rawHead).coerceAtMost(submitted)
+        val raw = rawHead and Mask
+        val unwrappedHead = head(raw)
+        val consumed = unwrappedHead.coerceAtMost(submitted)
+        val maxLatencyFrames = MaxLatencySeconds * sampleRate
         var estimate = consumed
         if (timestamp != null) {
-            val at = timestamp.framePosition - baseRaw
+            // AudioTimestamp.framePosition wraps at 32 bits on the same counter timeline as playbackHeadPosition.
+            val tsRaw = timestamp.framePosition and Mask
+            val at = unwrappedHead + (tsRaw - raw).toInt().toLong()
             val age = nowNanos - timestamp.nanoTime
-            if (at in 0..consumed && age in -MaxSkewNanos..MaxAgeNanos) {
-                val extrapolated = at + (age.coerceAtLeast(0L) * sampleRate / 1_000_000_000.0).toLong()
-                if (consumed - extrapolated <= MaxLatencySeconds * sampleRate) {
-                    estimate = extrapolated.coerceIn(0L, consumed)
-                }
+            val validRange = if (age >= 0L) at in 0L..consumed else at in 0L..submitted
+            val extrapolated = if (validRange) extrapolate(at, timestamp.nanoTime, nowNanos) else null
+            if (extrapolated != null && (age >= 0L || extrapolated <= consumed) && consumed - extrapolated <= maxLatencyFrames) {
+                hasAnchor = true
+                anchorFrame = at
+                anchorNanoTime = timestamp.nanoTime
+                estimate = extrapolated.coerceIn(0L, consumed)
+            } else {
+                hasAnchor = false
+            }
+        } else if (hasAnchor) {
+            val extrapolated = extrapolate(anchorFrame, anchorNanoTime, nowNanos)
+            if (extrapolated != null && consumed - extrapolated <= maxLatencyFrames) {
+                estimate = extrapolated.coerceIn(0L, consumed)
+            } else {
+                hasAnchor = false
             }
         }
         if (estimate > heard) heard = estimate
@@ -400,9 +435,10 @@ class PresentationClock(private val sampleRate: Int) {
         private const val HalfRange = 0x80000000L
         /** A timestamp older than this is not trusted to extrapolate from. */
         const val MaxAgeNanos = 2_000_000_000L
+        /** A future presentation timestamp further ahead than this is not trusted. */
+        const val MaxFutureNanos = 2_000_000_000L
         /** A timestamp lagging further behind the head than this indicates a route/reset discontinuity. */
         const val MaxLatencySeconds = 2L
-        private const val MaxSkewNanos = 5_000_000L
     }
 }
 
@@ -425,32 +461,64 @@ open class PracticeEngine(
     private val nanoClock: () -> Long = System::nanoTime,
 ) {
     private inner class Session(val id: Long, val renderer: StepRenderer) {
+        private val stateLock = Any()
         @Volatile var active = true
         @Volatile var submitted = 0L
-        private var sink: PcmSink? = null
+        @Volatile private var sink: PcmSink? = null
+        @Volatile private var clockReady = false
         private val clock = PresentationClock(sampleRate)
 
-        @Synchronized fun startWith(s: PcmSink): Boolean {
+        /** Marks this session inactive without invoking any sink operation. */
+        fun markCancelled() {
+            synchronized(stateLock) {
+                active = false
+            }
+        }
+
+        fun startWith(s: PcmSink): Boolean {
+            synchronized(stateLock) {
+                if (!active) return false
+                sink = s
+            }
             if (!active) return false
-            sink = s
             s.start()
-            clock.reset(s.headPosition())
-            return true
+            if (!active) return false
+            val initialHead = s.headPosition()
+            synchronized(clock) {
+                clock.reset(initialHead)
+                clockReady = true
+            }
+            return active
         }
 
-        @Synchronized fun cancel() {
-            active = false
-            sink?.let { runCatching { it.interrupt() } }
+        fun cancel() {
+            val s = synchronized(stateLock) {
+                active = false
+                sink
+            }
+            s?.let { runCatching { it.interrupt() } }
         }
 
-        @Synchronized fun detachAndRelease(s: PcmSink) {
-            sink = null
+        fun detachAndRelease(s: PcmSink) {
+            synchronized(stateLock) {
+                if (sink === s) sink = null
+            }
             runCatching { s.release() }
         }
 
-        @Synchronized fun heardFrame(): Long? {
-            val s = sink ?: return null
-            return runCatching { clock.heard(s.headPosition(), s.timestamp(), nanoClock(), submitted) }.getOrNull()
+        fun heardFrame(): Long? {
+            val s = synchronized(stateLock) {
+                if (!active || !clockReady) return null
+                sink
+            } ?: return null
+            val rawHead = runCatching { s.headPosition() }.getOrNull()
+            val ts = runCatching { s.timestamp() }.getOrNull()
+            val now = nanoClock()
+            val sub = submitted
+            return synchronized(clock) {
+                if (!active || sink !== s) null
+                else clock.heard(rawHead, ts, now, sub)
+            }
         }
     }
 
@@ -492,24 +560,36 @@ open class PracticeEngine(
         onFinished: (PracticeSummary) -> Unit = {},
         onFailure: () -> Unit = {},
     ): Long {
-        stop()
+        val prevSession: Session?
+        val prevWorker: Thread?
+        val id: Long
         synchronized(lock) {
+            prevSession = session
+            prevWorker = thread
+            prevSession?.markCancelled()
             val current = Session(++lastId, StepRenderer(sampleRate, script, bpm))
-            session = current
-            thread = Thread({ runSession(current, onFinished, onFailure) }, "practice-audio-${current.id}").apply {
+            val worker = Thread({ runSession(current, onFinished, onFailure) }, "practice-audio-${current.id}").apply {
                 isDaemon = true
-                start()
             }
-            return current.id
+            session = current
+            thread = worker
+            worker.start()
+            id = current.id
         }
+        prevSession?.cancel()
+        if (prevWorker != null && prevWorker !== Thread.currentThread()) prevWorker.join(StopJoinMs)
+        return id
     }
 
     /** Silences playback at once, then waits briefly for the audio thread to release the device. */
     open fun stop() {
         val (stopped, worker) = synchronized(lock) {
             val s = session
+            val w = thread
+            s?.markCancelled()
             session = null
-            (s to thread).also { thread = null }
+            thread = null
+            s to w
         }
         stopped?.cancel()
         if (worker != null && worker !== Thread.currentThread()) worker.join(StopJoinMs)
@@ -554,7 +634,7 @@ open class PracticeEngine(
         }
         synchronized(lock) {
             if (session !== mine || !mine.active) return
-            mine.active = false
+            mine.markCancelled()
             session = null
             // This thread is ending by itself; nobody needs to join it (and a callback calling stop() mustn't).
             if (thread === Thread.currentThread()) thread = null
@@ -623,7 +703,7 @@ open class PracticeEngine(
         val deadline = System.nanoTime() + DrainTimeoutMs * 1_000_000
         while (true) {
             if (!mine.active) return Outcome.Cancelled
-            val heard = mine.heardFrame() ?: return Outcome.Failed
+            val heard = mine.heardFrame() ?: return if (mine.active) Outcome.Failed else Outcome.Cancelled
             if (heard >= endFrame) return Outcome.Completed
             if (System.nanoTime() > deadline) return Outcome.Failed
             Thread.sleep(2)

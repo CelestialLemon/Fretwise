@@ -120,6 +120,7 @@ class StrummingViewModel @JvmOverloads constructor(
             _state.update { s ->
                 // Keep anything edited while the file was loading.
                 val untouched = s.source == null && s.editor == newStrumGrid()
+                if (untouched && open != null) draftIds.incrementAndGet()
                 s.copy(
                     loaded = true,
                     saved = saved,
@@ -207,52 +208,80 @@ class StrummingViewModel @JvmOverloads constructor(
      * Saves the editor. A saved pattern is updated in place; anything else (a starter or a new pattern) becomes a new
      * saved pattern, named [name] or "Pattern N" if no name is given. [asNew] always saves a separate copy.
      */
-    fun save(name: String? = null, asNew: Boolean = false) = library { s ->
-        if (s.editor.isSilent || s.saveBlocked) return@library
+    fun save(name: String? = null, asNew: Boolean = false) {
+        // Capture the exact draft and target at tap time so switching patterns while a disk write is in flight cannot
+        // redirect this save to another pattern.
+        val snapshot = _state.value
+        if (snapshot.editor.isSilent || snapshot.saveBlocked) return
         val gen = draftIds.get()
-        val now = System.currentTimeMillis()
-        val target = s.editingSaved?.takeIf { !asNew }
+        val editorSnapshot = snapshot.editor
+        val sourceSnapshot = snapshot.source
+        val targetId = snapshot.editingSaved?.id?.takeIf { !asNew }
         val cleanName = name?.trim()?.take(StrumPatternStore.MaxNameLength)?.takeIf { it.isNotEmpty() }
-        val pattern = if (target != null) {
-            s.editor.copy(id = target.id, name = cleanName ?: s.editor.name.ifBlank { target.name }, updatedAt = now)
-        } else {
-            // A name typed for this unsaved pattern is kept; a starter's or a copied pattern's name is not.
-            val typed = s.editor.name.takeIf { it.isNotBlank() && !asNew && s.source?.name != it }
-            s.editor.copy(
-                id = UUID.randomUUID().toString(),
-                name = cleanName ?: typed ?: defaultPatternName(s.saved.map { it.name }),
-                updatedAt = now,
-            )
-        }
-        val list = listOf(pattern) + s.saved.filter { it.id != pattern.id }
-        if (!write(list)) {
-            _messages.send(Message("Couldn't save ${pattern.name}. Check the phone's free storage, then try again."))
-            return@library
-        }
-        var reopened = false
-        _state.update { cur ->
-            // Link the editor to the saved pattern only if it still holds what was saved (or edits of it).
-            if (draftIds.get() == gen && cur.source == s.source) {
-                reopened = true
-                cur.copy(saved = list, source = pattern, editor = if (cur.editor == s.editor) pattern else cur.editor)
+        library { s ->
+            if (s.saveBlocked) return@library
+            val now = System.currentTimeMillis()
+            val target = targetId?.let { id -> s.saved.firstOrNull { it.id == id } }
+            val pattern = if (target != null) {
+                val editedName = editorSnapshot.name.takeIf { it.isNotBlank() && it != sourceSnapshot?.name }
+                editorSnapshot.copy(
+                    id = target.id,
+                    name = cleanName ?: editedName ?: target.name,
+                    updatedAt = now,
+                )
             } else {
-                cur.copy(saved = list)
+                // A name typed for this unsaved pattern is kept; a starter's or a copied pattern's name is not.
+                val typed = editorSnapshot.name.takeIf {
+                    it.isNotBlank() && !asNew && (sourceSnapshot?.isStarter != true || sourceSnapshot.name != it)
+                }
+                editorSnapshot.copy(
+                    id = UUID.randomUUID().toString(),
+                    name = cleanName ?: typed ?: defaultPatternName(s.saved.map { it.name }),
+                    updatedAt = now,
+                )
             }
+            val list = listOf(pattern) + s.saved.filter { it.id != pattern.id }
+            if (!write(list)) {
+                _messages.send(Message("Couldn't save ${pattern.name}. Check the phone's free storage, then try again."))
+                return@library
+            }
+            var reopened = false
+            _state.update { cur ->
+                // Link the editor to the saved pattern only if it still holds the draft that was tapped.
+                if (draftIds.get() == gen) {
+                    reopened = true
+                    val updatedEditor = if (cur.editor == editorSnapshot) {
+                        pattern
+                    } else {
+                        cur.editor.copy(
+                            id = pattern.id,
+                            name = if (cur.editor.name == editorSnapshot.name) pattern.name else cur.editor.name,
+                        )
+                    }
+                    cur.copy(saved = list, source = pattern, editor = updatedEditor)
+                } else {
+                    cur.copy(saved = list)
+                }
+            }
+            if (reopened) prefs.edit { putString("open", pattern.id) }
+            _messages.send(Message(if (target != null) "Saved ${pattern.name}" else "Saved as ${pattern.name}"))
         }
-        if (reopened) prefs.edit { putString("open", pattern.id) }
-        _messages.send(Message(if (target != null) "Saved ${pattern.name}" else "Saved as ${pattern.name}"))
     }
 
     /** Renames the editor's pattern; a saved one is saved straight away. */
     fun rename(name: String) {
         val clean = name.trim().take(StrumPatternStore.MaxNameLength)
-        if (_state.value.editingSaved == null) {
+        val snapshot = _state.value
+        val targetId = snapshot.editingSaved?.id
+        if (targetId == null) {
             _state.update { it.copy(editor = it.editor.copy(name = clean)) }
             return
         }
-        if (clean.isEmpty()) return
+        if (clean.isEmpty() || snapshot.saveBlocked) return
+        val gen = draftIds.get()
         library { s ->
-            val saved = s.editingSaved ?: return@library
+            if (s.saveBlocked) return@library
+            val saved = s.saved.firstOrNull { it.id == targetId } ?: return@library
             val renamed = saved.copy(name = clean, updatedAt = System.currentTimeMillis())
             val list = s.saved.map { if (it.id == renamed.id) renamed else it }
             if (!write(list)) {
@@ -260,27 +289,33 @@ class StrummingViewModel @JvmOverloads constructor(
                 return@library
             }
             _state.update { cur ->
-                if (cur.source?.id == renamed.id) cur.copy(saved = list, editor = cur.editor.copy(name = clean), source = renamed)
-                else cur.copy(saved = list)
+                if (draftIds.get() == gen && cur.source?.id == renamed.id) {
+                    cur.copy(saved = list, editor = cur.editor.copy(name = clean), source = renamed)
+                } else {
+                    cur.copy(saved = list)
+                }
             }
         }
     }
 
-    /** Deletes [pattern]; the message that says so can bring back exactly that pattern. */
-    fun delete(pattern: StrumGrid) = library { s ->
-        if (s.saved.none { it.id == pattern.id }) return@library
-        val list = s.saved.filter { it.id != pattern.id }
-        if (!write(list)) {
-            _messages.send(Message("Couldn't delete ${pattern.name}. Check the phone's free storage, then try again."))
-            return@library
+    /** Deletes [pattern]; the message that says so can bring back the latest saved revision of it. */
+    fun delete(pattern: StrumGrid) {
+        val targetId = pattern.id ?: return
+        library { s ->
+            val latest = s.saved.firstOrNull { it.id == targetId } ?: return@library
+            val list = s.saved.filter { it.id != latest.id }
+            if (!write(list)) {
+                _messages.send(Message("Couldn't delete ${latest.name}. Check the phone's free storage, then try again."))
+                return@library
+            }
+            _state.update {
+                // The editor keeps the strokes, now as an unsaved pattern.
+                if (it.source?.id == latest.id) it.copy(saved = list, source = null, editor = it.editor.copy(id = null))
+                else it.copy(saved = list)
+            }
+            if (prefs.getString("open", null) == latest.id) prefs.edit { remove("open") }
+            _messages.send(Message("Deleted ${latest.name}", undo = { restore(latest) }))
         }
-        _state.update {
-            // The editor keeps the strokes, now as an unsaved pattern.
-            if (it.source?.id == pattern.id) it.copy(saved = list, source = null, editor = it.editor.copy(id = null))
-            else it.copy(saved = list)
-        }
-        if (prefs.getString("open", null) == pattern.id) prefs.edit { remove("open") }
-        _messages.send(Message("Deleted ${pattern.name}", undo = { restore(pattern) }))
     }
 
     /** Brings back a deleted [pattern] (the Undo of its delete). */
@@ -291,11 +326,18 @@ class StrummingViewModel @JvmOverloads constructor(
             _messages.send(Message("Couldn't bring back ${pattern.name}. Check the phone's free storage, then try again."))
             return@library
         }
+        var relinked = false
         _state.update { cur ->
             // If the editor still holds the deleted pattern untouched, it is that saved pattern again.
             val same = cur.source == null && cur.editor.sameRhythm(pattern) && cur.editor.name == pattern.name
-            if (same) cur.copy(saved = list, source = pattern, editor = pattern) else cur.copy(saved = list)
+            if (same) {
+                relinked = true
+                cur.copy(saved = list, source = pattern, editor = pattern)
+            } else {
+                cur.copy(saved = list)
+            }
         }
+        if (relinked && pattern.id != null) prefs.edit { putString("open", pattern.id) }
     }
 
     /** Waits for every queued change to the saved patterns; for tests. */

@@ -93,7 +93,7 @@ class FakeSink(
     override fun timestamp(): SinkTimestamp? {
         fixedTimestamp?.let { return it }
         val latency = latencyFrames ?: return null
-        return SinkTimestamp(headBase + (played - latency).coerceAtLeast(0L), clock())
+        return SinkTimestamp((headBase + (played - latency).coerceAtLeast(0L)) and 0xFFFFFFFFL, clock())
     }
 
     override fun interrupt() {

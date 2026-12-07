@@ -432,6 +432,189 @@ class StrummingPracticeTest {
         assertEquals(2, vm.state.value.saved.size)
     }
 
+    @Test
+    fun saveTappedWhileWriteIsInFlightSavesSnapshottedPatternEvenAfterOpeningAnother() {
+        val executor = Executors.newSingleThreadExecutor()
+        val gate = CountDownLatch(1)
+        try {
+            val vm = viewModel(io = executor.asCoroutineDispatcher())
+            assertTrue(waitUntil { idle(); vm.state.value.loaded })
+            vm.clear()
+            vm.cycle(0); vm.cycle(2); vm.cycle(4); vm.cycle(6) // D-D-D-D-
+            vm.save("A")
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 1 })
+            vm.newPattern()
+            vm.alternate() // DUDUDUDU
+            vm.save("B")
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 2 })
+            vm.newPattern()
+            vm.save("C")
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 3 })
+            vm.flush()
+
+            val a = vm.state.value.saved.single { it.name == "A" }
+            val b = vm.state.value.saved.single { it.name == "B" }
+            val c = vm.state.value.saved.single { it.name == "C" }
+            assertEquals("D-D-D-D-", a.strokeCode())
+            assertEquals("DUDUDUDU", b.strokeCode())
+
+            // Open A and edit it to DUD-D-D-.
+            vm.open(a)
+            vm.cycle(1)
+            assertEquals("DUD-D-D-", vm.state.value.editor.strokeCode())
+
+            // Block disk IO and kick off an in-flight write holding libraryLock.
+            executor.execute { gate.await() }
+            vm.delete(c)
+            idle()
+
+            // Tap Save on edited A while delete(c) holds libraryLock, then open B before Save acquires the lock.
+            vm.save()
+            idle()
+            vm.open(b)
+            idle()
+            assertEquals(b, vm.state.value.editor)
+
+            gate.countDown()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 2 && vm.state.value.saved.firstOrNull { it.id == a.id }?.strokeCode() == "DUD-D-D-" })
+            vm.flush()
+
+            val onDisk = StrumPatternStore(file).load().patterns
+            assertEquals(2, onDisk.size)
+            assertEquals("DUD-D-D-", onDisk.single { it.id == a.id }.strokeCode())
+            assertEquals("A", onDisk.single { it.id == a.id }.name)
+            assertEquals("DUDUDUDU", onDisk.single { it.id == b.id }.strokeCode())
+            assertEquals("B", onDisk.single { it.id == b.id }.name)
+            // Editor stays on B, clean and untouched.
+            assertEquals(b, vm.state.value.editor)
+            assertEquals(b.id, vm.state.value.editingSaved?.id)
+            assertFalse(vm.state.value.unsaved)
+        } finally {
+            gate.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun renameTappedWhileWriteIsInFlightRenamesOriginalPatternEvenAfterOpeningAnother() {
+        val executor = Executors.newSingleThreadExecutor()
+        val gate1 = CountDownLatch(1)
+        val gate2 = CountDownLatch(1)
+        try {
+            val vm = viewModel(io = executor.asCoroutineDispatcher())
+            assertTrue(waitUntil { idle(); vm.state.value.loaded })
+            vm.save("A")
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 1 })
+            vm.newPattern()
+            vm.alternate()
+            vm.save("B")
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 2 })
+            vm.newPattern()
+            vm.save("C")
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 3 })
+            vm.flush()
+
+            val a = vm.state.value.saved.single { it.name == "A" }
+            val b = vm.state.value.saved.single { it.name == "B" }
+            val c = vm.state.value.saved.single { it.name == "C" }
+
+            // Open A, hold an in-flight write on libraryLock, tap Rename on A, then open B.
+            vm.open(a)
+            executor.execute { gate1.await() }
+            vm.delete(c)
+            idle()
+            vm.rename("A Renamed")
+            idle()
+            vm.open(b)
+            idle()
+
+            gate1.countDown()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.firstOrNull { it.id == a.id }?.name == "A Renamed" })
+            vm.flush()
+
+            val onDisk = StrumPatternStore(file).load().patterns
+            assertEquals("A Renamed", onDisk.single { it.id == a.id }.name)
+            assertEquals("B", onDisk.single { it.id == b.id }.name)
+            assertEquals(b, vm.state.value.editor)
+            assertEquals(b.id, vm.state.value.editingSaved?.id)
+
+            // Also verify switching to a starter (editingSaved == null) after Rename still renames B rather than no-oping.
+            executor.execute { gate2.await() }
+            vm.save(asNew = true) // holds libraryLock on disk write
+            idle()
+            vm.rename("B Renamed")
+            idle()
+            vm.open(StarterPatterns.first())
+            idle()
+
+            gate2.countDown()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.firstOrNull { it.id == b.id }?.name == "B Renamed" })
+            vm.flush()
+
+            assertEquals("B Renamed", StrumPatternStore(file).load().patterns.single { it.id == b.id }.name)
+            assertEquals(StarterPatterns.first(), vm.state.value.editor)
+        } finally {
+            gate1.countDown()
+            gate2.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun deleteTappedWhileSaveIsInFlightRemovesNewRevisionAndUndoRestoresSavedStrokes() {
+        val executor = Executors.newSingleThreadExecutor()
+        val gate = CountDownLatch(1)
+        try {
+            val vm = viewModel(io = executor.asCoroutineDispatcher())
+            assertTrue(waitUntil { idle(); vm.state.value.loaded })
+            vm.clear()
+            vm.cycle(0); vm.cycle(2); vm.cycle(4); vm.cycle(6) // D-D-D-D-
+            vm.save("A")
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 1 })
+            vm.flush()
+
+            val stalePreSave = vm.state.value.editingSaved!!
+            assertEquals("D-D-D-D-", stalePreSave.strokeCode())
+
+            // Edit A to DUDUDUDU and start Save while disk IO is blocked.
+            vm.alternate()
+            assertEquals("DUDUDUDU", vm.state.value.editor.strokeCode())
+            executor.execute { gate.await() }
+            vm.save()
+            idle()
+            // Save is in flight holding libraryLock; UI state still shows the older pre-save revision.
+            assertEquals("D-D-D-D-", vm.state.value.editingSaved?.strokeCode())
+
+            // Tap Delete passing the stale pre-save pattern from UI state while Save is in flight.
+            vm.delete(stalePreSave)
+            idle()
+
+            gate.countDown()
+            assertTrue(waitUntil { idle(); vm.inbox.any { it.text == "Deleted A" } })
+            vm.flush()
+
+            // Newly saved revision was removed from memory and disk.
+            assertTrue(vm.state.value.saved.isEmpty())
+            assertTrue(StrumPatternStore(file).load().patterns.isEmpty())
+
+            // Undo must restore the newly saved strokes (DUDUDUDU), not the stale pre-save strokes (D-D-D-D-).
+            val deletedMsg = vm.inbox.last { it.text == "Deleted A" }
+            deletedMsg.undo!!()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 1 })
+            vm.flush()
+
+            val restored = vm.state.value.saved.single()
+            assertEquals(stalePreSave.id, restored.id)
+            assertEquals("DUDUDUDU", restored.strokeCode())
+            assertEquals("DUDUDUDU", StrumPatternStore(file).load().patterns.single().strokeCode())
+            assertEquals("DUDUDUDU", vm.state.value.editingSaved?.strokeCode())
+            assertFalse(vm.state.value.unsaved)
+        } finally {
+            gate.countDown()
+            executor.shutdownNow()
+        }
+    }
+
     // ---- Review regressions: stale callbacks ---------------------------------------------------------------------
 
     /** Records what each start asked for, and plays nothing. */
