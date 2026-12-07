@@ -23,12 +23,14 @@ import com.celestiallemon.tuner.practice.PracticePlayhead
 import com.celestiallemon.tuner.practice.PracticeSampleRate
 import com.celestiallemon.tuner.practice.StarterPatterns
 import com.celestiallemon.tuner.practice.StepMark
+import com.celestiallemon.tuner.practice.StepScript
 import com.celestiallemon.tuner.practice.StrumGrid
 import com.celestiallemon.tuner.practice.StrumPatternStore
 import com.celestiallemon.tuner.practice.StrumPlayMode
 import com.celestiallemon.tuner.practice.StrummingUiState
 import com.celestiallemon.tuner.practice.StrummingViewModel
 import com.celestiallemon.tuner.practice.Subdivision
+import com.celestiallemon.tuner.practice.code
 import com.celestiallemon.tuner.practice.newStrumGrid
 import com.celestiallemon.tuner.practice.parseStrokes
 import com.celestiallemon.tuner.ui.FretwiseTheme
@@ -750,19 +752,183 @@ class StrummingPracticeTest {
         }
     }
 
+    @Test
+    fun reopeningSamePatternDuringInFlightSaveRefreshesEditorSourceAndPlayer() {
+        val executor = Executors.newSingleThreadExecutor()
+        val gate1 = CountDownLatch(1)
+        val gate2 = CountDownLatch(1)
+        val gate3 = CountDownLatch(1)
+        try {
+            val engine = CapturingEngine()
+            val vm = viewModel(io = executor.asCoroutineDispatcher(), engine = engine)
+            assertTrue(waitUntil { idle(); vm.state.value.loaded })
+            vm.clear()
+            vm.cycle(0); vm.cycle(2); vm.cycle(4); vm.cycle(6) // D-D-D-D-
+            vm.save("A")
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 1 })
+            vm.flush()
+
+            val initial = vm.state.value.saved.single()
+            assertEquals("D-D-D-D-", initial.strokeCode())
+
+            // Case 1: edit A -> Save (write blocked) -> reopen stale A while playing -> unblock write.
+            vm.alternate() // DUDUDUDU
+            assertEquals("DUDUDUDU", vm.state.value.editor.strokeCode())
+            executor.execute { gate1.await() }
+            vm.save()
+            idle()
+            vm.open(initial)
+            vm.listen()
+            idle()
+            assertEquals("D-D-D-D-", vm.state.value.editor.strokeCode())
+            assertEquals("D-D-D-D-", vm.state.value.source?.strokeCode())
+            assertEquals(1, engine.scripts.size)
+            assertEquals("D-D-D-D-", engine.scripts.last().playedStrokeCode(8))
+
+            gate1.countDown()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.single().strokeCode() == "DUDUDUDU" })
+            vm.flush()
+
+            assertEquals("DUDUDUDU", vm.state.value.source?.strokeCode())
+            assertEquals("DUDUDUDU", vm.state.value.editor.strokeCode())
+            assertEquals("DUDUDUDU", vm.state.value.editingSaved?.strokeCode())
+            assertFalse(vm.state.value.unsaved)
+            assertFalse(vm.state.value.dirty)
+            assertFalse(vm.state.value.canSave)
+            assertEquals(1, engine.scripts.size)
+            assertEquals("DUDUDUDU", engine.scripts.last().playedStrokeCode(8))
+
+            // Case 2: same reopen race when the in-flight save changes bar shape (4 beats -> 3 beats) while playing.
+            val fourBeat = vm.state.value.saved.single()
+            vm.setBeats(3) // DUDUDU
+            assertEquals("DUDUDU", vm.state.value.editor.strokeCode())
+            executor.execute { gate2.await() }
+            vm.save()
+            idle()
+            vm.open(fourBeat)
+            idle()
+            assertEquals(4, vm.state.value.editor.beats)
+            val startsBeforeShapeSync = engine.scripts.size
+
+            gate2.countDown()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.single().beats == 3 })
+            vm.flush()
+
+            assertEquals(3, vm.state.value.source?.beats)
+            assertEquals("DUDUDU", vm.state.value.source?.strokeCode())
+            assertEquals(3, vm.state.value.editor.beats)
+            assertEquals("DUDUDU", vm.state.value.editor.strokeCode())
+            assertFalse(vm.state.value.unsaved)
+            assertEquals(startsBeforeShapeSync + 1, engine.scripts.size)
+            assertEquals("DUDUDU", engine.scripts.last().playedStrokeCode(6))
+
+            // Case 3: reopen stale A during in-flight save, then edit again before write completes -> keep newer edits dirty.
+            val threeBeat = vm.state.value.saved.single()
+            vm.clear()
+            vm.cycle(0); vm.cycle(2); vm.cycle(4) // D-D-D-
+            assertEquals("D-D-D-", vm.state.value.editor.strokeCode())
+            executor.execute { gate3.await() }
+            vm.save()
+            idle()
+            vm.open(threeBeat) // DUDUDU
+            vm.cycle(1) // U -> D
+            vm.cycle(1) // D -> Rest (D-DUDU)
+            assertEquals("D-DUDU", vm.state.value.editor.strokeCode())
+
+            gate3.countDown()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.single().strokeCode() == "D-D-D-" })
+            vm.flush()
+
+            assertEquals("D-D-D-", vm.state.value.source?.strokeCode())
+            assertEquals("D-D-D-", vm.state.value.editingSaved?.strokeCode())
+            assertEquals("D-DUDU", vm.state.value.editor.strokeCode())
+            assertTrue("newer edits stay unsaved against the newly saved source", vm.state.value.unsaved)
+            assertTrue(vm.state.value.dirty)
+            assertTrue(vm.state.value.canSave)
+            assertEquals("D-DUDU", engine.scripts.last().playedStrokeCode(6))
+        } finally {
+            gate1.countDown()
+            gate2.countDown()
+            gate3.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun reopeningSamePatternDuringInFlightRenameSyncsSourceAndEditor() {
+        val executor = Executors.newSingleThreadExecutor()
+        val gate1 = CountDownLatch(1)
+        val gate2 = CountDownLatch(1)
+        try {
+            val vm = viewModel(io = executor.asCoroutineDispatcher())
+            assertTrue(waitUntil { idle(); vm.state.value.loaded })
+            vm.clear()
+            vm.cycle(0); vm.cycle(2); vm.cycle(4); vm.cycle(6) // D-D-D-D-
+            vm.save("Old")
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 1 })
+            vm.flush()
+
+            val oldPattern = vm.state.value.saved.single()
+
+            // Clean reopen during in-flight rename updates both source and editor to the new name.
+            executor.execute { gate1.await() }
+            vm.rename("New")
+            idle()
+            vm.open(oldPattern)
+            idle()
+            assertEquals("Old", vm.state.value.editor.name)
+
+            gate1.countDown()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.single().name == "New" })
+            vm.flush()
+
+            assertEquals("New", vm.state.value.source?.name)
+            assertEquals("New", vm.state.value.editor.name)
+            assertEquals("New", vm.state.value.editingSaved?.name)
+            assertFalse(vm.state.value.unsaved)
+            assertFalse(vm.state.value.dirty)
+
+            // Reopen and edit strokes during in-flight rename keeps newer strokes dirty with the new name.
+            val newPattern = vm.state.value.saved.single()
+            executor.execute { gate2.await() }
+            vm.rename("Final")
+            idle()
+            vm.open(newPattern)
+            vm.cycle(1) // DUD-D-D-
+            idle()
+
+            gate2.countDown()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.single().name == "Final" })
+            vm.flush()
+
+            assertEquals("Final", vm.state.value.source?.name)
+            assertEquals("D-D-D-D-", vm.state.value.source?.strokeCode())
+            assertEquals("Final", vm.state.value.editor.name)
+            assertEquals("DUD-D-D-", vm.state.value.editor.strokeCode())
+            assertTrue(vm.state.value.unsaved)
+            assertTrue(vm.state.value.canSave)
+        } finally {
+            gate1.countDown()
+            gate2.countDown()
+            executor.shutdownNow()
+        }
+    }
+
     // ---- Review regressions: stale callbacks ---------------------------------------------------------------------
 
     /** Records what each start asked for, and plays nothing. */
     private class CapturingEngine : PracticeEngine(PracticeSampleRate, FakeSinks()) {
+        val scripts = mutableListOf<StepScript>()
         val failures = mutableListOf<() -> Unit>()
         val finishes = mutableListOf<(com.celestiallemon.tuner.practice.PracticeSummary) -> Unit>()
         private var id = 0L
         override fun start(
-            script: com.celestiallemon.tuner.practice.StepScript,
+            script: StepScript,
             bpm: Int,
             onFinished: (com.celestiallemon.tuner.practice.PracticeSummary) -> Unit,
             onFailure: () -> Unit,
         ): Long {
+            scripts += script
             finishes += onFinished
             failures += onFailure
             return ++id
@@ -770,6 +936,9 @@ class StrummingPracticeTest {
         override fun stop() {}
         override fun playhead(): PracticePlayhead? = null
     }
+
+    private fun StepScript.playedStrokeCode(stepCount: Int): String =
+        (0 until stepCount).map { slot -> (cue(countInSteps.toLong() + slot).tag as StrumDir).code }.joinToString("")
 
     @Test
     fun aStaleStreamsFailureCannotStopTheNewOne() {
@@ -780,16 +949,143 @@ class StrummingPracticeTest {
         assertEquals(2, engine.failures.size)
         engine.failures[0]()
         assertEquals(StrumPlayMode.Practice, vm.state.value.mode)
+        assertNull(vm.state.value.playbackError)
         assertTrue(vm.inbox.isEmpty())
-        // The current stream's failure does stop it, and says so.
+        // The current stream's failure does stop it, and records the notice atomically.
         engine.failures[1]()
         assertEquals(StrumPlayMode.Stopped, vm.state.value.mode)
-        assertEquals("Couldn't play sound on this device right now.", vm.inbox.single().text)
+        assertEquals(StrummingViewModel.PlaybackFailureMessage, vm.state.value.playbackError)
+        assertTrue(vm.inbox.isEmpty())
         // And after Stop, even the latest stream can't report.
         vm.listen()
+        assertNull(vm.state.value.playbackError)
         vm.stop()
         engine.failures[2]()
-        assertEquals(1, vm.inbox.size)
+        assertNull(vm.state.value.playbackError)
+        assertTrue(vm.inbox.isEmpty())
+    }
+
+    @Test
+    fun stalePlaybackFailureCannotPostNoticeAfterRestartStopOrClear() {
+        val engine = CapturingEngine()
+        val vm = viewModel(engine = engine)
+        val observed = mutableListOf<StrummingUiState>()
+        val collector = CoroutineScope(Dispatchers.Unconfined).launch {
+            vm.state.collect { synchronized(observed) { observed += it } }
+        }
+        try {
+            // Restart before session 0 fails: session 0's callback must not leak a notice into session 1.
+            vm.listen()
+            val session1 = vm.state.value.session
+            vm.practice()
+            val session2 = vm.state.value.session
+            engine.failures[0]()
+            assertEquals(StrumPlayMode.Practice, vm.state.value.mode)
+            assertNull(vm.state.value.playbackError)
+
+            // Current session 2 fails atomically; stale dismiss is ignored while matching dismiss clears it.
+            engine.failures[1]()
+            assertEquals(StrumPlayMode.Stopped, vm.state.value.mode)
+            assertEquals(StrummingViewModel.PlaybackFailureMessage, vm.state.value.playbackError)
+            vm.dismissPlaybackError(session1)
+            assertEquals(StrummingViewModel.PlaybackFailureMessage, vm.state.value.playbackError)
+            vm.dismissPlaybackError(session2)
+            assertNull(vm.state.value.playbackError)
+
+            // Session 3 fails, then restart immediately clears the notice without needing explicit dismiss.
+            vm.listen()
+            engine.failures[2]()
+            assertEquals(StrummingViewModel.PlaybackFailureMessage, vm.state.value.playbackError)
+            vm.practice()
+            assertEquals(StrumPlayMode.Practice, vm.state.value.mode)
+            assertNull(vm.state.value.playbackError)
+            vm.stop()
+            engine.failures[3]()
+            assertEquals(StrumPlayMode.Stopped, vm.state.value.mode)
+            assertNull(vm.state.value.playbackError)
+
+            // Session 5 is cleared via onCleared(), then fails late: no notice posted after clear.
+            vm.listen()
+            val startsBeforeClear = engine.failures.size
+            stores.last().clear()
+            engine.failures.last()()
+            vm.listen()
+            assertEquals(startsBeforeClear, engine.failures.size)
+            assertEquals(StrumPlayMode.Stopped, vm.state.value.mode)
+            assertNull(vm.state.value.playbackError)
+            assertTrue(vm.inbox.isEmpty())
+
+            // Every emitted state with a playbackError must already be Stopped (atomic transition).
+            val snapshots = synchronized(observed) { observed.toList() }
+            assertTrue(snapshots.none { it.playing && it.playbackError != null })
+        } finally {
+            collector.cancel()
+        }
+    }
+
+    @Test
+    fun playbackStartedDuringInitialLoadSyncsToRestoredPattern() {
+        val executor = Executors.newSingleThreadExecutor()
+        val gate1 = CountDownLatch(1)
+        val gate2 = CountDownLatch(1)
+        try {
+            // Case 1: same bar shape (4 beats, 8ths) with distinct strokes while Listen is already running.
+            val savedEighth = grid("saved-8th", "Quarters", "D-D-D-D-", beats = 4, sub = Subdivision.Eighth, at = 10)
+            StrumPatternStore(file).save(listOf(savedEighth))
+            app.getSharedPreferences(StrummingViewModel.PrefsName, Context.MODE_PRIVATE)
+                .edit().putString("open", savedEighth.id).commit()
+
+            executor.execute { gate1.await() }
+            val engine1 = CapturingEngine()
+            val vm1 = viewModel(io = executor.asCoroutineDispatcher(), engine = engine1)
+            assertFalse(vm1.state.value.loaded)
+            assertEquals("D-DU-UDU", vm1.state.value.editor.strokeCode())
+
+            vm1.listen()
+            assertEquals(StrumPlayMode.Listen, vm1.state.value.mode)
+            assertEquals(1, engine1.scripts.size)
+            assertEquals("D-DU-UDU", engine1.scripts.last().playedStrokeCode(8))
+
+            gate1.countDown()
+            assertTrue(waitUntil { idle(); vm1.state.value.loaded })
+            vm1.flush()
+
+            assertEquals(savedEighth, vm1.state.value.editor)
+            assertEquals(StrumPlayMode.Listen, vm1.state.value.mode)
+            assertEquals("same bar shape updates live without restarting", 1, engine1.scripts.size)
+            assertEquals("D-D-D-D-", engine1.scripts.last().playedStrokeCode(8))
+
+            // Case 2: different bar shape (3 beats, 8ths) while Play along (Practice) is already running.
+            val savedWaltz = grid("saved-waltz", "Waltz", "D-DUDU", beats = 3, sub = Subdivision.Eighth, at = 20)
+            StrumPatternStore(file).save(listOf(savedWaltz))
+            app.getSharedPreferences(StrummingViewModel.PrefsName, Context.MODE_PRIVATE)
+                .edit().putString("open", savedWaltz.id).commit()
+
+            executor.execute { gate2.await() }
+            val engine2 = CapturingEngine()
+            val vm2 = viewModel(io = executor.asCoroutineDispatcher(), engine = engine2)
+            assertFalse(vm2.state.value.loaded)
+
+            vm2.practice()
+            assertEquals(StrumPlayMode.Practice, vm2.state.value.mode)
+            assertEquals(8, vm2.state.value.playingCountIn)
+            assertEquals(1, engine2.scripts.size)
+
+            gate2.countDown()
+            assertTrue(waitUntil { idle(); vm2.state.value.loaded })
+            vm2.flush()
+
+            assertEquals(savedWaltz, vm2.state.value.editor)
+            assertEquals(StrumPlayMode.Practice, vm2.state.value.mode)
+            assertEquals(6, vm2.state.value.playingCountIn)
+            assertEquals("different bar shape restarts stream with restored shape", 2, engine2.scripts.size)
+            assertEquals(6, engine2.scripts.last().countInSteps)
+            assertEquals("D-DUDU", engine2.scripts.last().playedStrokeCode(6))
+        } finally {
+            gate1.countDown()
+            gate2.countDown()
+            executor.shutdownNow()
+        }
     }
 
     @Test

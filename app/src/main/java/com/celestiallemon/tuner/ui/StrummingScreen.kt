@@ -97,6 +97,7 @@ class StrummingActions(
     val stop: () -> Unit = {},
     val setClick: (Boolean) -> Unit = {},
     val setGuide: (Boolean) -> Unit = {},
+    val dismissPlaybackError: (Long) -> Unit = {},
 )
 
 /**
@@ -118,6 +119,11 @@ fun StrummingScreen(
             val result = snackbar.showSnackbar(m.text, actionLabel = if (m.undo != null) "Undo" else null, duration = SnackbarDuration.Short)
             if (result == SnackbarResult.ActionPerformed) m.undo?.invoke()
         }
+    }
+    LaunchedEffect(state.playbackError, state.session) {
+        val error = state.playbackError ?: return@LaunchedEffect
+        snackbar.showSnackbar(error, duration = SnackbarDuration.Short)
+        actions.dismissPlaybackError(state.session)
     }
     var renaming by remember { mutableStateOf(false) }
 

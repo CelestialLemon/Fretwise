@@ -299,6 +299,7 @@ class MainActivity : ComponentActivity() {
                                             stop = strumming::stop,
                                             setClick = strumming::setClick,
                                             setGuide = strumming::setGuide,
+                                            dismissPlaybackError = strumming::dismissPlaybackError,
                                         ),
                                         onBack = { practiceRoute = PracticeRoute.Home },
                                     )

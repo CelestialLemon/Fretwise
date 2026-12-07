@@ -49,11 +49,14 @@ data class StrummingUiState(
     val saveBlocked: Boolean = false,
     /** Id of the running (or last) stream; callbacks from any other stream are ignored. */
     val session: Long = 0L,
+    /** Failure notice from the latest playback stream, cleared on restart, stop, or dismiss. */
+    val playbackError: String? = null,
 ) {
     val playing: Boolean get() = mode != StrumPlayMode.Stopped
 
     /** The saved pattern being edited, if the editor holds one. */
-    val editingSaved: StrumGrid? get() = source?.takeIf { s -> s.id != null && !s.isStarter && saved.any { it.id == s.id } }
+    val editingSaved: StrumGrid?
+        get() = source?.takeIf { !it.isStarter }?.id?.let { id -> saved.firstOrNull { it.id == id } }
 
     /** Has the editor changed since it was opened from a saved pattern (or is it not saved at all)? */
     val unsaved: Boolean
@@ -98,6 +101,7 @@ class StrummingViewModel @JvmOverloads constructor(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>?): Boolean = size > MaxTrackedDraftIds
     }
     private var live: StrumLive? = null
+    @Volatile private var cleared = false
 
     private val _state = MutableStateFlow(
         StrummingUiState(
@@ -122,20 +126,23 @@ class StrummingViewModel @JvmOverloads constructor(
             val saved = loaded.patterns.sortedByDescending { it.updatedAt }
             val lastId = prefs.getString("open", null)
             val open = saved.firstOrNull { it.id == lastId } ?: StarterPatterns.firstOrNull { it.id == lastId }
+            var restored = false
             _state.update { s ->
-                // Keep anything edited while the file was loading.
-                val untouched = s.source == null && s.editor == newStrumGrid()
-                if (untouched && open != null) {
-                    draftIds.incrementAndGet()
-                    editRevs.incrementAndGet()
-                }
+                // Keep anything edited or explicitly opened while the file was loading.
+                val untouched = s.source == null && s.editor == newStrumGrid() && draftIds.get() == 0L && editRevs.get() == 0L
+                restored = untouched && open != null
                 s.copy(
                     loaded = true,
                     saved = saved,
-                    editor = if (untouched && open != null) open else s.editor,
-                    source = if (untouched && open != null) open else s.source,
+                    editor = if (restored) open!! else s.editor,
+                    source = if (restored) open else s.source,
                     saveBlocked = loaded.saveBlocked,
                 )
+            }
+            if (restored) {
+                draftIds.incrementAndGet()
+                editRevs.incrementAndGet()
+                syncPlayer()
             }
             loaded.keptUnreadableAs?.let { _messages.send(Message("Couldn't read your saved patterns. The file was kept as $it.")) }
             if (loaded.backupFailed) {
@@ -161,11 +168,18 @@ class StrummingViewModel @JvmOverloads constructor(
         if (after == before) return
         editRevs.incrementAndGet()
         _state.update { it.copy(editor = after) }
-        applyToPlayer(before, after)
+        syncPlayer()
     }
 
     /** Opens a saved or starter pattern in the editor (and the player, if it is playing). */
-    fun open(pattern: StrumGrid) = replaceEditor(pattern, pattern)
+    fun open(pattern: StrumGrid) {
+        val resolved = if (pattern.id != null && !pattern.isStarter) {
+            _state.value.saved.firstOrNull { it.id == pattern.id } ?: pattern
+        } else {
+            pattern
+        }
+        replaceEditor(resolved, resolved)
+    }
 
     fun newPattern() = replaceEditor(newStrumGrid(), null)
 
@@ -176,13 +190,15 @@ class StrummingViewModel @JvmOverloads constructor(
         editRevs.incrementAndGet()
         _state.update { it.copy(editor = editor, source = source) }
         prefs.edit { if (source?.id != null) putString("open", source.id) else remove("open") }
-        applyToPlayer(before.editor, editor)
+        syncPlayer()
         if (before.dirty && (before.editor != editor || before.source != source)) {
             val name = before.editor.name
             val text = if (name.isBlank()) "Discarded your unsaved pattern" else "Discarded unsaved changes to $name"
             _messages.trySend(Message(text, undo = {
                 val curSaved = _state.value.saved
-                val restoredSource = before.source?.takeIf { it.isStarter || curSaved.any { s -> s.id == it.id } }
+                val restoredSource = before.source?.let { src ->
+                    if (src.isStarter) src else curSaved.firstOrNull { s -> s.id == src.id }
+                }
                 val restoredEditor = if (restoredSource == null && before.source != null && !before.source.isStarter) {
                     before.editor.copy(id = null)
                 } else {
@@ -194,12 +210,13 @@ class StrummingViewModel @JvmOverloads constructor(
     }
 
     /** Same bar shape: the player picks the change up on its next step. Different shape: the loop restarts. */
-    private fun applyToPlayer(before: StrumGrid, after: StrumGrid) {
+    private fun syncPlayer() {
         val s = _state.value
         if (!s.playing) return
+        val target = s.editor
         val l = live
-        if (l != null && before.stepCount == after.stepCount && before.stepsPerBeat == after.stepsPerBeat) {
-            l.grid = after
+        if (l != null && l.grid.stepCount == target.stepCount && l.grid.stepsPerBeat == target.stepsPerBeat) {
+            l.grid = target
         } else {
             play(s.mode)
         }
@@ -276,8 +293,11 @@ class StrummingViewModel @JvmOverloads constructor(
                 draftSavedIds[gen] = pattern.id!!
             }
             var reopened = false
+            var syncAudio = false
             _state.update { cur ->
-                // Link the editor to the saved pattern only if it still holds the draft that was tapped.
+                syncAudio = false
+                // Link the editor to the saved pattern if it still holds the tapped draft, or if the user
+                // reopened the same saved pattern while this write was in flight.
                 if (draftIds.get() == gen) {
                     reopened = true
                     val updatedEditor = if (editRevs.get() == capturedEditRev) {
@@ -286,10 +306,24 @@ class StrummingViewModel @JvmOverloads constructor(
                         cur.editor.copy(id = pattern.id)
                     }
                     cur.copy(saved = list, source = pattern, editor = updatedEditor)
+                } else if (cur.source?.id == pattern.id || cur.editor.id == pattern.id) {
+                    reopened = true
+                    val updatedEditor = if (cur.source != null && !cur.dirty) {
+                        if (!cur.editor.sameRhythm(pattern)) syncAudio = true
+                        pattern
+                    } else {
+                        val adoptName = cur.source != null && cur.editor.name == cur.source.name
+                        cur.editor.copy(id = pattern.id, name = if (adoptName) pattern.name else cur.editor.name)
+                    }
+                    cur.copy(saved = list, source = pattern, editor = updatedEditor)
                 } else {
                     reopened = false
                     cur.copy(saved = list)
                 }
+            }
+            if (syncAudio) {
+                editRevs.incrementAndGet()
+                syncPlayer()
             }
             if (reopened) prefs.edit { putString("open", pattern.id) }
             _messages.send(Message(if (target != null) "Saved ${pattern.name}" else "Saved as ${pattern.name}"))
@@ -308,7 +342,6 @@ class StrummingViewModel @JvmOverloads constructor(
             return
         }
         if (clean.isEmpty() || snapshot.saveBlocked) return
-        val gen = draftIds.get()
         library { s ->
             if (s.saveBlocked) return@library
             val saved = s.saved.firstOrNull { it.id == targetId } ?: return@library
@@ -318,12 +351,24 @@ class StrummingViewModel @JvmOverloads constructor(
                 _messages.send(Message("Couldn't rename ${saved.name}. Check the phone's free storage, then try again."))
                 return@library
             }
+            var syncAudio = false
             _state.update { cur ->
-                if (draftIds.get() == gen && cur.source?.id == renamed.id) {
-                    cur.copy(saved = list, editor = cur.editor.copy(name = clean), source = renamed)
+                syncAudio = false
+                if (cur.source?.id == renamed.id || cur.editor.id == renamed.id) {
+                    val updatedEditor = if (cur.source != null && !cur.dirty) {
+                        if (!cur.editor.sameRhythm(renamed)) syncAudio = true
+                        renamed
+                    } else {
+                        cur.editor.copy(id = renamed.id, name = clean)
+                    }
+                    cur.copy(saved = list, editor = updatedEditor, source = renamed)
                 } else {
                     cur.copy(saved = list)
                 }
+            }
+            if (syncAudio) {
+                editRevs.incrementAndGet()
+                syncPlayer()
             }
         }
     }
@@ -341,8 +386,11 @@ class StrummingViewModel @JvmOverloads constructor(
             draftSavedIds.values.removeAll { it == latest.id }
             _state.update {
                 // The editor keeps the strokes, now as an unsaved pattern.
-                if (it.source?.id == latest.id) it.copy(saved = list, source = null, editor = it.editor.copy(id = null))
-                else it.copy(saved = list)
+                if (it.source?.id == latest.id || it.editor.id == latest.id) {
+                    it.copy(saved = list, source = null, editor = it.editor.copy(id = null))
+                } else {
+                    it.copy(saved = list)
+                }
             }
             if (prefs.getString("open", null) == latest.id) prefs.edit { remove("open") }
             _messages.send(Message("Deleted ${latest.name}", undo = { restore(latest) }))
@@ -358,15 +406,36 @@ class StrummingViewModel @JvmOverloads constructor(
             return@library
         }
         var relinked = false
+        var syncAudio = false
         _state.update { cur ->
-            // If the editor still holds the deleted pattern untouched, it is that saved pattern again.
-            val same = cur.source == null && cur.editor.sameRhythm(pattern) && cur.editor.name == pattern.name
-            if (same) {
-                relinked = true
-                cur.copy(saved = list, source = pattern, editor = pattern)
-            } else {
-                cur.copy(saved = list)
+            syncAudio = false
+            // If the editor still holds the deleted pattern untouched, or targets the same id, relink it.
+            val sameDeleted = cur.source == null && cur.editor.sameRhythm(pattern) && cur.editor.name == pattern.name
+            val sameId = pattern.id != null && (cur.source?.id == pattern.id || cur.editor.id == pattern.id)
+            when {
+                sameDeleted -> {
+                    relinked = true
+                    cur.copy(saved = list, source = pattern, editor = pattern)
+                }
+                sameId -> {
+                    relinked = true
+                    val updatedEditor = if (cur.source != null && !cur.dirty) {
+                        if (!cur.editor.sameRhythm(pattern)) syncAudio = true
+                        pattern
+                    } else {
+                        cur.editor.copy(id = pattern.id)
+                    }
+                    cur.copy(saved = list, source = pattern, editor = updatedEditor)
+                }
+                else -> {
+                    relinked = false
+                    cur.copy(saved = list)
+                }
             }
+        }
+        if (syncAudio) {
+            editRevs.incrementAndGet()
+            syncPlayer()
         }
         if (relinked && pattern.id != null) prefs.edit { putString("open", pattern.id) }
     }
@@ -384,6 +453,7 @@ class StrummingViewModel @JvmOverloads constructor(
 
     private fun play(mode: StrumPlayMode) {
         if (mode == StrumPlayMode.Stopped) return stop()
+        if (cleared) return
         val s = _state.value
         val l = StrumLive(
             grid = s.editor,
@@ -394,31 +464,40 @@ class StrummingViewModel @JvmOverloads constructor(
         val script = StrumScript(l, sounds, countIn = mode == StrumPlayMode.Practice)
         val id = sessions.incrementAndGet()
         live = l
-        _state.update { it.copy(mode = mode, playingCountIn = script.countInSteps, session = id) }
+        _state.update {
+            it.copy(mode = mode, playingCountIn = script.countInSteps, session = id, playbackError = null)
+        }
         engine.start(
             script,
             s.bpm,
             onFailure = {
-                // From the audio thread: only the stream that is still playing may say it failed.
-                if (updateIf({ it.session == id && it.playing }) { it.copy(mode = StrumPlayMode.Stopped, playingCountIn = 0) }) {
-                    _messages.trySend(Message("Couldn't play sound on this device right now."))
+                // From the audio thread: stop and record the notice in one atomic update so a stale stream
+                // can never post a failure notice after a restart, stop, or onCleared().
+                _state.update {
+                    if (cleared || it.session != id || !it.playing) it
+                    else it.copy(
+                        mode = StrumPlayMode.Stopped,
+                        playingCountIn = 0,
+                        playbackError = PlaybackFailureMessage,
+                    )
                 }
             },
         )
     }
 
-    /** Applies [change] atomically if [condition] holds at that moment; returns whether it did. */
-    private inline fun updateIf(condition: (StrummingUiState) -> Boolean, change: (StrummingUiState) -> StrummingUiState): Boolean {
-        while (true) {
-            val cur = _state.value
-            if (!condition(cur)) return false
-            if (_state.compareAndSet(cur, change(cur))) return true
-        }
+    fun dismissPlaybackError(session: Long = _state.value.session) {
+        _state.update { if (it.session == session && it.playbackError != null) it.copy(playbackError = null) else it }
     }
 
     fun stop() {
         live = null
-        _state.update { if (it.playing) it.copy(mode = StrumPlayMode.Stopped, playingCountIn = 0) else it }
+        _state.update {
+            if (it.playing || it.playbackError != null) {
+                it.copy(mode = StrumPlayMode.Stopped, playingCountIn = 0, playbackError = null)
+            } else {
+                it
+            }
+        }
         engine.stop()
     }
     fun setBpm(bpm: Int) {
@@ -444,10 +523,14 @@ class StrummingViewModel @JvmOverloads constructor(
 
     fun playhead(): PracticePlayhead? = engine.playhead()
 
-    override fun onCleared() = stop()
+    override fun onCleared() {
+        cleared = true
+        stop()
+    }
 
     companion object {
         const val PrefsName = "strumming"
+        const val PlaybackFailureMessage = "Couldn't play sound on this device right now."
         private const val MaxTrackedDraftIds = 64
     }
 }
