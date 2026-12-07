@@ -615,6 +615,80 @@ class StrummingPracticeTest {
         }
     }
 
+    @Test
+    fun rapidDoubleTapSaveOnFreshDraftUpdatesSinglePatternWithoutDuplicates() {
+        val executor = Executors.newSingleThreadExecutor()
+        val gate1 = CountDownLatch(1)
+        val gate2 = CountDownLatch(1)
+        try {
+            val vm = viewModel(io = executor.asCoroutineDispatcher())
+            assertTrue(waitUntil { idle(); vm.state.value.loaded })
+
+            // Case 1: pure rapid double-tap on a fresh unsaved pattern while the first write is in flight.
+            vm.cycle(1) // DUDU-UDU
+            assertEquals("DUDU-UDU", vm.state.value.editor.strokeCode())
+            assertNull(vm.state.value.editingSaved)
+            executor.execute { gate1.await() }
+            vm.save()
+            idle()
+            assertNull("first save still in flight", vm.state.value.editingSaved)
+            assertTrue("Save button stays enabled while first write is in flight", vm.state.value.canSave)
+            vm.save()
+            idle()
+
+            gate1.countDown()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 1 && !vm.state.value.unsaved })
+            vm.flush()
+
+            assertEquals("zero duplicate patterns in memory", 1, vm.state.value.saved.size)
+            val onDisk1 = StrumPatternStore(file).load().patterns
+            assertEquals("zero duplicate patterns on disk", 1, onDisk1.size)
+            val firstSaved = onDisk1.single()
+            assertEquals("DUDU-UDU", firstSaved.strokeCode())
+            assertEquals(firstSaved.id, vm.state.value.editingSaved?.id)
+            assertFalse(vm.state.value.unsaved)
+
+            // Case 2: fresh unsaved pattern with an edit between two rapid ordinary save() taps while write #1 is in flight.
+            vm.newPattern()
+            vm.clear()
+            vm.cycle(0); vm.cycle(2) // D-D-----
+            assertEquals("D-D-----", vm.state.value.editor.strokeCode())
+            assertNull(vm.state.value.editingSaved)
+            executor.execute { gate2.await() }
+            vm.save()
+            idle()
+            assertNull(vm.state.value.editingSaved)
+            vm.cycle(4); vm.cycle(6) // D-D-D-D-
+            assertEquals("D-D-D-D-", vm.state.value.editor.strokeCode())
+            vm.save()
+            idle()
+
+            gate2.countDown()
+            assertTrue(waitUntil { idle(); vm.state.value.editingSaved?.strokeCode() == "D-D-D-D-" && !vm.state.value.unsaved })
+            vm.flush()
+
+            assertEquals("still only one pattern created for the second fresh draft", 2, vm.state.value.saved.size)
+            val onDisk2 = StrumPatternStore(file).load().patterns
+            assertEquals(2, onDisk2.size)
+            val secondSaved = onDisk2.single { it.id != firstSaved.id }
+            assertEquals("D-D-D-D-", secondSaved.strokeCode())
+            assertEquals(secondSaved.id, vm.state.value.editingSaved?.id)
+            assertFalse(vm.state.value.unsaved)
+
+            // Save copy (asNew = true) still intentionally creates a separate pattern with a fresh UUID.
+            vm.save(asNew = true)
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 3 })
+            vm.flush()
+            val onDisk3 = StrumPatternStore(file).load().patterns
+            assertEquals(3, onDisk3.size)
+            assertEquals(3, onDisk3.map { it.id }.toSet().size)
+        } finally {
+            gate1.countDown()
+            gate2.countDown()
+            executor.shutdownNow()
+        }
+    }
+
     // ---- Review regressions: stale callbacks ---------------------------------------------------------------------
 
     /** Records what each start asked for, and plays nothing. */

@@ -5,7 +5,11 @@ import android.media.AudioFormat
 import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.os.Process
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.Semaphore
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -389,8 +393,18 @@ class PresentationClock(private val sampleRate: Int) {
     private fun extrapolate(frame: Long, nanoTime: Long, nowNanos: Long): Long? {
         val age = nowNanos - nanoTime
         return when {
-            age in 0L..MaxAgeNanos -> frame + (age * sampleRate) / 1_000_000_000L
-            age in -MaxFutureNanos until 0L -> (frame - ((-age) * sampleRate) / 1_000_000_000L).coerceAtLeast(0L)
+            age in 0L..MaxAgeNanos -> {
+                val q = age / NanosPerSecond
+                val r = age % NanosPerSecond
+                frame + q * sampleRate + (r * sampleRate) / NanosPerSecond
+            }
+            age in -MaxFutureNanos until 0L -> {
+                val aheadNanos = -age
+                val q = aheadNanos / NanosPerSecond
+                val r = aheadNanos % NanosPerSecond
+                val aheadFrames = q * sampleRate + (r * sampleRate + NanosPerSecond - 1L) / NanosPerSecond
+                (frame - aheadFrames).coerceAtLeast(0L)
+            }
             else -> null
         }
     }
@@ -433,6 +447,7 @@ class PresentationClock(private val sampleRate: Int) {
     companion object {
         private const val Mask = 0xFFFFFFFFL
         private const val HalfRange = 0x80000000L
+        private const val NanosPerSecond = 1_000_000_000L
         /** A timestamp older than this is not trusted to extrapolate from. */
         const val MaxAgeNanos = 2_000_000_000L
         /** A future presentation timestamp further ahead than this is not trusted. */
@@ -448,8 +463,9 @@ class PresentationClock(private val sampleRate: Int) {
  *
  * - Every session has a monotonic id. A callback is only delivered while its session is still the current one, and
  *   it is delivered under the engine lock, so a session that was stopped or replaced can never report.
- * - [stop] silences the stream synchronously ([PcmSink.interrupt] unblocks a pending write) and then waits briefly
- *   for the worker to release it. Writes and the final drain check for cancellation between every block.
+ * - [stop] triggers [PcmSink.interrupt] asynchronously and waits within a single [StopJoinMs] budget for the worker
+ *   and interrupt to finish, so the caller is never blocked indefinitely even if [PcmSink.interrupt] stalls behind
+ *   [PcmSink.release]. Writes and the final drain check for cancellation between every block.
  * - Only one sink is ever open: a new session's worker waits for the previous one to release its sink before opening
  *   its own, so two streams can never overlap.
  * - Partial writes are retried until the whole block is taken; a stream that stops taking frames, fails, or never
@@ -466,6 +482,7 @@ open class PracticeEngine(
         @Volatile var submitted = 0L
         @Volatile private var sink: PcmSink? = null
         @Volatile private var clockReady = false
+        private var interruptDispatched = false
         private val clock = PresentationClock(sampleRate)
 
         /** Marks this session inactive without invoking any sink operation. */
@@ -483,20 +500,38 @@ open class PracticeEngine(
             if (!active) return false
             s.start()
             if (!active) return false
-            val initialHead = s.headPosition()
             synchronized(clock) {
-                clock.reset(initialHead)
+                if (!active || sink !== s) return false
+                clock.reset(s.headPosition())
                 clockReady = true
             }
             return active
         }
 
-        fun cancel() {
+        /**
+         * Marks this session inactive and schedules [PcmSink.interrupt] asynchronously on [executor] when a sink is
+         * attached, so a stalled [PcmSink.interrupt] (e.g. blocked behind [PcmSink.release]) can never hold the caller.
+         */
+        fun cancelAsync(executor: Executor): CountDownLatch? {
             val s = synchronized(stateLock) {
                 active = false
-                sink
+                if (interruptDispatched) return null
+                val current = sink ?: return null
+                interruptDispatched = true
+                current
             }
-            s?.let { runCatching { it.interrupt() } }
+            val done = CountDownLatch(1)
+            executor.execute {
+                try {
+                    val stillAttached = synchronized(stateLock) { sink === s }
+                    if (stillAttached) {
+                        runCatching { s.interrupt() }
+                    }
+                } finally {
+                    done.countDown()
+                }
+            }
+            return done
         }
 
         fun detachAndRelease(s: PcmSink) {
@@ -507,15 +542,18 @@ open class PracticeEngine(
         }
 
         fun heardFrame(): Long? {
-            val s = synchronized(stateLock) {
-                if (!active || !clockReady) return null
-                sink
-            } ?: return null
-            val rawHead = runCatching { s.headPosition() }.getOrNull()
-            val ts = runCatching { s.timestamp() }.getOrNull()
-            val now = nanoClock()
-            val sub = submitted
+            if (!active || !clockReady) return null
+            // Serialize sink position sampling with clock updates so concurrent callers (UI playhead polling and
+            // worker drain) can never apply older samples after newer ones and double-count wrapped deltas.
+            // stop()/cancelAsync()/detachAndRelease() never acquire this lock.
             return synchronized(clock) {
+                val s = synchronized(stateLock) {
+                    if (!active || !clockReady) null else sink
+                } ?: return null
+                val rawHead = runCatching { s.headPosition() }.getOrNull()
+                val ts = runCatching { s.timestamp() }.getOrNull()
+                val now = nanoClock()
+                val sub = submitted
                 if (!active || sink !== s) null
                 else clock.heard(rawHead, ts, now, sub)
             }
@@ -576,12 +614,11 @@ open class PracticeEngine(
             worker.start()
             id = current.id
         }
-        prevSession?.cancel()
-        if (prevWorker != null && prevWorker !== Thread.currentThread()) prevWorker.join(StopJoinMs)
+        finishStop(prevSession, prevWorker)
         return id
     }
 
-    /** Silences playback at once, then waits briefly for the audio thread to release the device. */
+    /** Silences playback at once, then waits within [StopJoinMs] for the audio thread to release the device. */
     open fun stop() {
         val (stopped, worker) = synchronized(lock) {
             val s = session
@@ -591,8 +628,33 @@ open class PracticeEngine(
             thread = null
             s to w
         }
-        stopped?.cancel()
-        if (worker != null && worker !== Thread.currentThread()) worker.join(StopJoinMs)
+        finishStop(stopped, worker)
+    }
+
+    private fun finishStop(stopped: Session?, worker: Thread?) {
+        if (stopped == null && worker == null) return
+        val deadlineNanos = System.nanoTime() + StopJoinMs * 1_000_000L
+        val interruptDone = stopped?.cancelAsync(interruptExecutor)
+        if (worker != null && worker !== Thread.currentThread()) {
+            val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L).coerceAtLeast(0L)
+            if (remainingMs > 0L) {
+                try {
+                    worker.join(remainingMs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+        }
+        if (interruptDone != null) {
+            val remainingNanos = (deadlineNanos - System.nanoTime()).coerceAtLeast(0L)
+            if (remainingNanos > 0L) {
+                try {
+                    interruptDone.await(remainingNanos, TimeUnit.NANOSECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+        }
     }
 
     /** What is being heard now, or null when nothing is playing. The mark stays null until sound has started. */
@@ -720,6 +782,20 @@ open class PracticeEngine(
         /** Consecutive writes that take nothing before the stream counts as stuck (about 0.4 s). */
         const val MaxIdleWrites = 200
         const val IdleWriteSleepMs = 2L
+        private const val InterruptPoolSize = 4
+        private const val InterruptKeepAliveSeconds = 1L
+        private val interruptThreadId = AtomicInteger()
+        private val interruptExecutor: ThreadPoolExecutor = ThreadPoolExecutor(
+            InterruptPoolSize,
+            InterruptPoolSize,
+            InterruptKeepAliveSeconds,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(),
+        ) { runnable ->
+            Thread(runnable, "practice-interrupt-${interruptThreadId.incrementAndGet()}").apply {
+                isDaemon = true
+            }
+        }.apply { allowCoreThreadTimeOut(true) }
     }
 }
 

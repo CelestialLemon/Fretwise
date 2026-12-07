@@ -5,6 +5,7 @@ import com.celestiallemon.tuner.practice.ChordChangeScript
 import com.celestiallemon.tuner.practice.ChordDrillResult
 import com.celestiallemon.tuner.practice.DrillPhase
 import com.celestiallemon.tuner.practice.ListenStrumGain
+import com.celestiallemon.tuner.practice.PcmSink
 import com.celestiallemon.tuner.practice.PracticeEngine
 import com.celestiallemon.tuner.practice.PracticePlayhead
 import com.celestiallemon.tuner.practice.PracticeSampleRate
@@ -33,6 +34,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -258,6 +260,87 @@ class PracticeEngineRobustnessTest {
             assertTrue(sinks.made[1].released)
             assertEquals(0, engine.openStreams)
         } finally {
+            allowRelease.countDown()
+        }
+    }
+
+    @Test
+    fun stopStaysBoundedWhenCancelCapturesSinkBeforeReleaseBlocksInterrupt() {
+        val nativeLock = Any()
+        val enteredWrite = CountDownLatch(1)
+        val interruptEntered = CountDownLatch(1)
+        val releaseAcquiredLock = CountDownLatch(1)
+        val allowRelease = CountDownLatch(1)
+        val interruptFinished = CountDownLatch(1)
+        val firstReleased = AtomicBoolean(false)
+        val secondSink = FakeSink(writeDelayMs = 2)
+        val sinkIndex = AtomicInteger()
+
+        val racingSink = object : PcmSink {
+            private val writes = AtomicInteger()
+            override fun start() {}
+            override fun write(buffer: FloatArray, offset: Int, count: Int): Int {
+                if (writes.incrementAndGet() >= 2) {
+                    enteredWrite.countDown()
+                    interruptEntered.await(10, TimeUnit.SECONDS)
+                    return -1
+                }
+                return count
+            }
+            override fun headPosition(): Long = 0L
+            override fun interrupt() {
+                interruptEntered.countDown()
+                releaseAcquiredLock.await(10, TimeUnit.SECONDS)
+                synchronized(nativeLock) {
+                    // Simulates AudioTrack.pause()/flush() blocked on the native state lock held by release().
+                }
+                interruptFinished.countDown()
+            }
+            override fun release() {
+                synchronized(nativeLock) {
+                    releaseAcquiredLock.countDown()
+                    allowRelease.await(10, TimeUnit.SECONDS)
+                    firstReleased.set(true)
+                }
+            }
+        }
+
+        val engine = PracticeEngine(sr, { if (sinkIndex.getAndIncrement() == 0) racingSink else secondSink })
+        val calls = Calls()
+        try {
+            engine.start(loop(), 60, calls.onFinished, calls.onFailure)
+            assertTrue("worker reached blocking write", enteredWrite.await(5, TimeUnit.SECONDS))
+
+            val t0 = System.nanoTime()
+            engine.stop()
+            val tookMs = (System.nanoTime() - t0) / 1_000_000
+
+            assertEquals("cancel() captured sink before release() and invoked interrupt()", 0L, interruptEntered.count)
+            assertTrue("worker entered release() and acquired native lock", releaseAcquiredLock.await(1, TimeUnit.SECONDS))
+            assertEquals("interrupt() was still blocked behind release() when stop() returned", 1L, interruptFinished.count)
+            assertEquals("stop() returned without waiting for stalled release()", 1L, allowRelease.count)
+            assertTrue("stop took $tookMs ms (expected bounded by StopJoinMs)", tookMs < PracticeEngine.StopJoinMs + 400)
+            assertFalse(engine.isRunning)
+            assertNull(engine.sessionId)
+
+            // Unblock release() and verify both release() and interrupt() finish cleanly with zero callbacks.
+            allowRelease.countDown()
+            assertTrue("interrupt() finished once release() unblocked", interruptFinished.await(5, TimeUnit.SECONDS))
+            assertTrue(waitUntil { firstReleased.get() && engine.openStreams == 0 })
+            Thread.sleep(50)
+            assertEquals(0, calls.finished.get() + calls.failed.get())
+
+            // Rapid repeated start/stop cycles work cleanly and never leak runaway interrupt threads.
+            repeat(15) {
+                engine.start(loop(), 60)
+                engine.stop()
+            }
+            assertTrue(waitUntil { engine.openStreams == 0 })
+            val interruptThreads = Thread.getAllStackTraces().keys.count { it.name.startsWith("practice-interrupt-") && it.isAlive }
+            assertTrue("expected bounded interrupt helper pool (found $interruptThreads)", interruptThreads <= 4)
+        } finally {
+            interruptEntered.countDown()
+            releaseAcquiredLock.countDown()
             allowRelease.countDown()
         }
     }
@@ -517,6 +600,153 @@ class PracticeEngineRobustnessTest {
         assertTrue(calls.done.await(5, TimeUnit.SECONDS))
         assertEquals(1, calls.finished.get())
         assertEquals(0, calls.failed.get())
+    }
+
+    @Test
+    fun fractionalFuturePresentationTimestampFloorsBelowEndFrameAndDoesNotCompleteDrainEarly() {
+        val t0 = 1_000_000_000L
+        val endFrame = 2L * sr // 96 000 frames
+
+        // 1 us in the future = 0.048 frames ahead -> must floor to endFrame - 1, not round up to endFrame.
+        val clock = PresentationClock(sr)
+        clock.reset(0)
+        assertEquals(endFrame - 1L, clock.heard(endFrame, SinkTimestamp(endFrame, t0 + 1_000L), t0, submitted = endFrame))
+
+        // 1 ns in the future -> still strictly below endFrame.
+        val oneNano = PresentationClock(sr)
+        oneNano.reset(0)
+        assertEquals(endFrame - 1L, oneNano.heard(endFrame, SinkTimestamp(endFrame, t0 + 1L), t0, submitted = endFrame))
+
+        // Exact integer frame boundary (125 us at 48 kHz = 6.0 frames) vs 1 ns past it (6.000048 -> ceil 7).
+        val exactBoundary = PresentationClock(sr)
+        exactBoundary.reset(0)
+        assertEquals(endFrame - 6L, exactBoundary.heard(endFrame, SinkTimestamp(endFrame, t0 + 125_000L), t0, submitted = endFrame))
+        val justPastBoundary = PresentationClock(sr)
+        justPastBoundary.reset(0)
+        assertEquals(endFrame - 7L, justPastBoundary.heard(endFrame, SinkTimestamp(endFrame, t0 + 125_001L), t0, submitted = endFrame))
+
+        // Over 1 second in the future with fractional tail (48 000.000048 frames -> ceil 48 001).
+        val overOneSecond = PresentationClock(sr)
+        overOneSecond.reset(0)
+        assertEquals(
+            endFrame - sr - 1L,
+            overOneSecond.heard(endFrame, SinkTimestamp(endFrame, t0 + 1_000_000_001L), t0, submitted = endFrame),
+        )
+
+        // End-to-end PracticeEngine drain check at endFrame with ts.nanoTime = nowNanos + 1_000L.
+        val now = AtomicLong(t0)
+        val sinks = FakeSinks { FakeSink(manualHead = true, clock = now::get) }
+        val engine = PracticeEngine(sr, sinks, nanoClock = now::get)
+        val calls = Calls()
+        engine.start(ChordChangeScript(2, sounds, sr, seconds = 1), 240, calls.onFinished, calls.onFailure)
+        assertTrue(waitUntil { (sinks.made.singleOrNull()?.written?.get() ?: 0L) >= endFrame })
+        val sink = sinks.made.single()
+        sink.fixedTimestamp = SinkTimestamp(endFrame, t0 + 1_000L)
+        sink.played = endFrame
+
+        Thread.sleep(40)
+        assertEquals("drain must not finish while presentation is 1 us in the future", 0, calls.finished.get())
+        assertTrue("projected frame must stay < endFrame", engine.playhead()!!.headFrame < endFrame)
+        assertEquals(endFrame - 1L, engine.playhead()!!.headFrame)
+
+        // Once the clock reaches ts.nanoTime, drain completes cleanly.
+        now.set(t0 + 1_000L)
+        assertTrue(calls.done.await(5, TimeUnit.SECONDS))
+        assertEquals(1, calls.finished.get())
+        assertEquals(0, calls.failed.get())
+    }
+
+    @Test
+    fun concurrentPlayheadAndDrainSamplingNeverDoubleCountsOrCompletesEarly() {
+        val endFrame = 2_000L
+        val played = AtomicLong(0L)
+        val written = AtomicLong(0L)
+        val uiThreadName = "playhead-probe-ui"
+        val uiSampleStarted = AtomicReference<CountDownLatch>()
+        val allowUiSampleReturn = AtomicReference<CountDownLatch>()
+
+        val sink = object : PcmSink {
+            override fun start() {}
+            override fun write(buffer: FloatArray, offset: Int, count: Int): Int {
+                written.addAndGet(count.toLong())
+                return count
+            }
+            override fun headPosition(): Long = played.get()
+            override fun timestamp(): SinkTimestamp? {
+                if (Thread.currentThread().name == uiThreadName) {
+                    uiSampleStarted.get()?.countDown()
+                    allowUiSampleReturn.get()?.await(5, TimeUnit.SECONDS)
+                }
+                return null
+            }
+            override fun interrupt() {}
+            override fun release() {}
+        }
+
+        val timed = object : StepScript {
+            override val stepsPerBeat = 1
+            override val countInSteps = 0
+            override val activeFrames = endFrame
+            override fun cue(step: Long) = StepCue.Silent
+        }
+
+        val engine = PracticeEngine(sr, { sink })
+        val calls = Calls()
+        try {
+            engine.start(timed, 60, calls.onFinished, calls.onFailure)
+            assertTrue("worker entered drain", waitUntil { written.get() >= endFrame && engine.playhead() != null })
+
+            // Delay an earlier UI playhead() sample at 1 000 while played advances to 1 500 and drain() keeps polling.
+            // Without serialized sampling + clock update, the delayed 1 000 sample moves lastRaw backward and causes
+            // the next 1 500 read to double-count +500 frames and complete drain() early at 2 000!
+            played.set(1_000L)
+            assertEquals(1_000L, engine.playhead()!!.headFrame)
+
+            val started = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            uiSampleStarted.set(started)
+            allowUiSampleReturn.set(release)
+            val uiSample = AtomicReference<PracticePlayhead?>()
+            val uiThread = Thread({ uiSample.set(engine.playhead()) }, uiThreadName).apply { start() }
+
+            assertTrue("UI thread read headPosition(1 000) and paused in timestamp()", started.await(5, TimeUnit.SECONDS))
+            played.set(1_500L)
+            // Give worker drain() plenty of poll cycles while the UI sample is paused.
+            Thread.sleep(60)
+            release.countDown()
+            uiThread.join(5_000)
+            assertFalse(uiThread.isAlive)
+
+            // Let drain() poll 1 500 repeatedly after the delayed UI call returns.
+            Thread.sleep(60)
+            assertEquals("drain must not complete early at frame 1 500", 0, calls.finished.get())
+            assertEquals("no double-counted frames", 1_500L, engine.playhead()!!.headFrame)
+            assertTrue("delayed UI sample stayed <= 1 500", (uiSample.get()?.headFrame ?: -1L) <= 1_500L)
+
+            // Repeat once more at 1 500 -> 1 800 to confirm monotonicity across successive reads.
+            val started2 = CountDownLatch(1)
+            val release2 = CountDownLatch(1)
+            uiSampleStarted.set(started2)
+            allowUiSampleReturn.set(release2)
+            val uiThread2 = Thread({ engine.playhead() }, uiThreadName).apply { start() }
+            assertTrue(started2.await(5, TimeUnit.SECONDS))
+            played.set(1_800L)
+            Thread.sleep(50)
+            release2.countDown()
+            uiThread2.join(5_000)
+            Thread.sleep(50)
+            assertEquals("still must not complete early at frame 1 800", 0, calls.finished.get())
+            assertEquals(1_800L, engine.playhead()!!.headFrame)
+
+            // Only once the sink genuinely reaches endFrame does drain() finish.
+            played.set(endFrame)
+            assertTrue(calls.done.await(5, TimeUnit.SECONDS))
+            assertEquals(1, calls.finished.get())
+            assertEquals(0, calls.failed.get())
+        } finally {
+            allowUiSampleReturn.get()?.countDown()
+            engine.stop()
+        }
     }
 
     @Test

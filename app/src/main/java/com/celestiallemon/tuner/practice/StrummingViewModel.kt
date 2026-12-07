@@ -92,6 +92,10 @@ class StrummingViewModel @JvmOverloads constructor(
     private val libraryLock = Mutex()
     private val sessions = AtomicLong()
     private val draftIds = AtomicLong()
+    /** Maps a draft generation to the saved pattern id assigned by its first ordinary save; guarded by [libraryLock]. */
+    private val draftSavedIds = object : LinkedHashMap<Long, String>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>?): Boolean = size > MaxTrackedDraftIds
+    }
     private var live: StrumLive? = null
 
     private val _state = MutableStateFlow(
@@ -221,7 +225,8 @@ class StrummingViewModel @JvmOverloads constructor(
         library { s ->
             if (s.saveBlocked) return@library
             val now = System.currentTimeMillis()
-            val target = targetId?.let { id -> s.saved.firstOrNull { it.id == id } }
+            val resolvedTargetId = targetId ?: if (!asNew) draftSavedIds[gen] else null
+            val target = resolvedTargetId?.let { id -> s.saved.firstOrNull { it.id == id } }
             val pattern = if (target != null) {
                 val editedName = editorSnapshot.name.takeIf { it.isNotBlank() && it != sourceSnapshot?.name }
                 editorSnapshot.copy(
@@ -240,22 +245,32 @@ class StrummingViewModel @JvmOverloads constructor(
                     updatedAt = now,
                 )
             }
+            // A rapid second tap of ordinary Save on a fresh draft with no edits in between is already persisted.
+            if (targetId == null && target != null && pattern.sameRhythm(target) && pattern.name == target.name) {
+                return@library
+            }
             val list = listOf(pattern) + s.saved.filter { it.id != pattern.id }
             if (!write(list)) {
                 _messages.send(Message("Couldn't save ${pattern.name}. Check the phone's free storage, then try again."))
                 return@library
+            }
+            if (asNew) {
+                draftSavedIds.remove(gen)
+            } else if (targetId == null) {
+                draftSavedIds[gen] = pattern.id!!
             }
             var reopened = false
             _state.update { cur ->
                 // Link the editor to the saved pattern only if it still holds the draft that was tapped.
                 if (draftIds.get() == gen) {
                     reopened = true
-                    val updatedEditor = if (cur.editor == editorSnapshot) {
+                    val nameUnchanged = cur.editor.name == editorSnapshot.name || cur.editor.name == target?.name
+                    val updatedEditor = if (cur.editor.sameRhythm(editorSnapshot) && nameUnchanged) {
                         pattern
                     } else {
                         cur.editor.copy(
                             id = pattern.id,
-                            name = if (cur.editor.name == editorSnapshot.name) pattern.name else cur.editor.name,
+                            name = if (nameUnchanged) pattern.name else cur.editor.name,
                         )
                     }
                     cur.copy(saved = list, source = pattern, editor = updatedEditor)
@@ -308,6 +323,7 @@ class StrummingViewModel @JvmOverloads constructor(
                 _messages.send(Message("Couldn't delete ${latest.name}. Check the phone's free storage, then try again."))
                 return@library
             }
+            draftSavedIds.values.removeAll { it == latest.id }
             _state.update {
                 // The editor keeps the strokes, now as an unsaved pattern.
                 if (it.source?.id == latest.id) it.copy(saved = list, source = null, editor = it.editor.copy(id = null))
@@ -417,5 +433,6 @@ class StrummingViewModel @JvmOverloads constructor(
 
     companion object {
         const val PrefsName = "strumming"
+        private const val MaxTrackedDraftIds = 64
     }
 }

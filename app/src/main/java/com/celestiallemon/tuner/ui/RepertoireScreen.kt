@@ -28,10 +28,12 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -259,7 +261,7 @@ fun RepertoireScreen(
                         onOpen = { detailId = it },
                         onToggle = actions.toggleDone,
                         onSwap = { swapLevel = it },
-                        modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
             }
@@ -276,7 +278,7 @@ fun RepertoireScreen(
                     onMetronome = { actions.openMetronome(null) },
                     onChordChanges = actions.openChordChanges,
                     onStrumming = actions.openStrumming,
-                    modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
             for (level in Level.entries) {
@@ -403,15 +405,15 @@ private fun PracticeToolsRow(
     onStrumming: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PracticeToolCard(
                 icon = Icons.Rounded.GridView,
                 title = "Chords",
                 subtitle = "Diagrams & drills",
                 badge = null,
                 onClick = onChords,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             PracticeToolCard(
                 icon = Icons.Rounded.Metronome,
@@ -419,17 +421,17 @@ private fun PracticeToolsRow(
                 subtitle = "$metronomeBpm BPM · $metronomeSignature",
                 badge = if (metronomePlaying) ({ PlayingDot() }) else null,
                 onClick = onMetronome,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PracticeToolCard(
                 icon = Icons.Rounded.Timer,
                 title = "Chord changes",
                 subtitle = "1-minute drill",
                 badge = null,
                 onClick = onChordChanges,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             PracticeToolCard(
                 icon = Icons.Rounded.ImportExport,
@@ -437,7 +439,7 @@ private fun PracticeToolsRow(
                 subtitle = "Patterns & play-along",
                 badge = null,
                 onClick = onStrumming,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
     }
@@ -460,29 +462,29 @@ private fun PracticeToolCard(
         color = MaterialTheme.colorScheme.surfaceContainer,
         interactionSource = interaction,
     ) {
-        // Icon above the text, so the text gets the card's full width: "Chord changes" fits on one line even on a
-        // narrow phone.
-        Column(Modifier.padding(14.dp)) {
+        // Icon above the text keeps the full card width for labels so all 4 quick-tool cards stay legible on narrow
+        // screens and large fonts without pushing the repertoire header down into the FAB.
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier
-                        .size(36.dp)
+                        .size(28.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                 }
                 Spacer(Modifier.weight(1f))
                 if (badge != null) badge()
             }
-            Spacer(Modifier.height(10.dp))
-            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(5.dp))
+            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -567,7 +569,7 @@ private fun TodayCard(
     val done = state.doneToday
     val allDone = done == slots.size
     Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.padding(top = 20.dp, bottom = 10.dp)) {
+        Column(Modifier.padding(top = 16.dp, bottom = 8.dp)) {
             Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Overline("Today · ${state.today.format(dayFormat)}")
@@ -585,7 +587,7 @@ private fun TodayCard(
                 }
                 ProgressRing(done, slots.size)
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             for ((level, song) in slots) {
                 TodaySlot(
                     level = level,
@@ -645,7 +647,7 @@ private fun TodaySlot(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen)
-            .padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 20.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         LevelBadge(level, Modifier.width(76.dp))
@@ -725,9 +727,9 @@ private fun LevelHeader(level: Level, count: Int, expanded: Boolean, onToggle: (
     Column(
         modifier
             .fillMaxWidth()
-            .padding(top = 12.dp)
+            .padding(top = 8.dp)
             .clickable(onClickLabel = if (expanded) "Collapse ${level.label}" else "Expand ${level.label}", onClick = onToggle)
-            .padding(start = 24.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+            .padding(start = 24.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(10.dp).clip(CircleShape).background(level.color))
@@ -753,7 +755,7 @@ private fun LevelHeader(level: Level, count: Int, expanded: Boolean, onToggle: (
             )
         }
         AnimatedVisibility(over != null, enter = scaleIn(Motion.pop()) + fadeIn(), exit = scaleOut() + fadeOut()) {
-            CapWarning(over ?: 0, level.softCap ?: 0, modifier = Modifier.padding(start = 22.dp, top = 8.dp))
+            CapWarning(over ?: 0, level.softCap ?: 0, modifier = Modifier.padding(start = 22.dp, top = 6.dp))
         }
     }
 }
