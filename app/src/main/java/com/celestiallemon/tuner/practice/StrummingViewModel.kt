@@ -92,6 +92,7 @@ class StrummingViewModel @JvmOverloads constructor(
     private val libraryLock = Mutex()
     private val sessions = AtomicLong()
     private val draftIds = AtomicLong()
+    private val editRevs = AtomicLong()
     /** Maps a draft generation to the saved pattern id assigned by its first ordinary save; guarded by [libraryLock]. */
     private val draftSavedIds = object : LinkedHashMap<Long, String>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>?): Boolean = size > MaxTrackedDraftIds
@@ -124,7 +125,10 @@ class StrummingViewModel @JvmOverloads constructor(
             _state.update { s ->
                 // Keep anything edited while the file was loading.
                 val untouched = s.source == null && s.editor == newStrumGrid()
-                if (untouched && open != null) draftIds.incrementAndGet()
+                if (untouched && open != null) {
+                    draftIds.incrementAndGet()
+                    editRevs.incrementAndGet()
+                }
                 s.copy(
                     loaded = true,
                     saved = saved,
@@ -155,6 +159,7 @@ class StrummingViewModel @JvmOverloads constructor(
         val before = _state.value.editor
         val after = change(before)
         if (after == before) return
+        editRevs.incrementAndGet()
         _state.update { it.copy(editor = after) }
         applyToPlayer(before, after)
     }
@@ -168,6 +173,7 @@ class StrummingViewModel @JvmOverloads constructor(
     private fun replaceEditor(editor: StrumGrid, source: StrumGrid?) {
         val before = _state.value
         draftIds.incrementAndGet()
+        editRevs.incrementAndGet()
         _state.update { it.copy(editor = editor, source = source) }
         prefs.edit { if (source?.id != null) putString("open", source.id) else remove("open") }
         applyToPlayer(before.editor, editor)
@@ -218,6 +224,7 @@ class StrummingViewModel @JvmOverloads constructor(
         val snapshot = _state.value
         if (snapshot.editor.isSilent || snapshot.saveBlocked) return
         val gen = draftIds.get()
+        val capturedEditRev = editRevs.get()
         val editorSnapshot = snapshot.editor
         val sourceSnapshot = snapshot.source
         val targetId = snapshot.editingSaved?.id?.takeIf { !asNew }
@@ -245,8 +252,17 @@ class StrummingViewModel @JvmOverloads constructor(
                     updatedAt = now,
                 )
             }
-            // A rapid second tap of ordinary Save on a fresh draft with no edits in between is already persisted.
+            // A rapid second tap of ordinary Save on a fresh draft with no net change is already persisted.
             if (targetId == null && target != null && pattern.sameRhythm(target) && pattern.name == target.name) {
+                if (draftIds.get() == gen && editRevs.get() == capturedEditRev) {
+                    _state.update { cur ->
+                        if (draftIds.get() == gen && editRevs.get() == capturedEditRev) {
+                            cur.copy(source = target, editor = target)
+                        } else {
+                            cur
+                        }
+                    }
+                }
                 return@library
             }
             val list = listOf(pattern) + s.saved.filter { it.id != pattern.id }
@@ -264,17 +280,14 @@ class StrummingViewModel @JvmOverloads constructor(
                 // Link the editor to the saved pattern only if it still holds the draft that was tapped.
                 if (draftIds.get() == gen) {
                     reopened = true
-                    val nameUnchanged = cur.editor.name == editorSnapshot.name || cur.editor.name == target?.name
-                    val updatedEditor = if (cur.editor.sameRhythm(editorSnapshot) && nameUnchanged) {
+                    val updatedEditor = if (editRevs.get() == capturedEditRev) {
                         pattern
                     } else {
-                        cur.editor.copy(
-                            id = pattern.id,
-                            name = if (nameUnchanged) pattern.name else cur.editor.name,
-                        )
+                        cur.editor.copy(id = pattern.id)
                     }
                     cur.copy(saved = list, source = pattern, editor = updatedEditor)
                 } else {
+                    reopened = false
                     cur.copy(saved = list)
                 }
             }
@@ -289,6 +302,8 @@ class StrummingViewModel @JvmOverloads constructor(
         val snapshot = _state.value
         val targetId = snapshot.editingSaved?.id
         if (targetId == null) {
+            if (snapshot.editor.name == clean) return
+            editRevs.incrementAndGet()
             _state.update { it.copy(editor = it.editor.copy(name = clean)) }
             return
         }
@@ -402,9 +417,9 @@ class StrummingViewModel @JvmOverloads constructor(
     }
 
     fun stop() {
-        engine.stop()
         live = null
         _state.update { if (it.playing) it.copy(mode = StrumPlayMode.Stopped, playingCountIn = 0) else it }
+        engine.stop()
     }
     fun setBpm(bpm: Int) {
         val value = bpm.coerceIn(MinBpm, MaxBpm)
@@ -429,7 +444,7 @@ class StrummingViewModel @JvmOverloads constructor(
 
     fun playhead(): PracticePlayhead? = engine.playhead()
 
-    override fun onCleared() = engine.stop()
+    override fun onCleared() = stop()
 
     companion object {
         const val PrefsName = "strumming"

@@ -337,11 +337,150 @@ class PracticeEngineRobustnessTest {
             }
             assertTrue(waitUntil { engine.openStreams == 0 })
             val interruptThreads = Thread.getAllStackTraces().keys.count { it.name.startsWith("practice-interrupt-") && it.isAlive }
-            assertTrue("expected bounded interrupt helper pool (found $interruptThreads)", interruptThreads <= 4)
+            assertTrue("expected cached interrupt pool to reuse threads (found $interruptThreads)", interruptThreads < 15)
+            assertTrue(
+                "expected idle interrupt helper threads to expire cleanly",
+                waitUntil(3_000) {
+                    Thread.getAllStackTraces().keys.none { it.name.startsWith("practice-interrupt-") && it.isAlive }
+                },
+            )
         } finally {
             interruptEntered.countDown()
             releaseAcquiredLock.countDown()
             allowRelease.countDown()
+        }
+    }
+
+    @Test
+    fun fifthStopInterruptsPromptlyWhileFourPriorInterruptsRemainStalled() {
+        val stalledCount = 4
+        val enteredWrites = List(stalledCount) { CountDownLatch(1) }
+        val interruptUnblocksWrite = List(stalledCount) { CountDownLatch(1) }
+        val stalledInterruptsEntered = CountDownLatch(stalledCount)
+        val allowStalledInterrupts = CountDownLatch(1)
+        val stalledInterruptsFinished = CountDownLatch(stalledCount)
+        val fifthSink = FakeSink(blockAfterWrites = 2)
+        val sinkIndex = AtomicInteger()
+
+        fun stalledSink(i: Int) = object : PcmSink {
+            private val writes = AtomicInteger()
+            override fun start() {}
+            override fun write(buffer: FloatArray, offset: Int, count: Int): Int {
+                if (writes.incrementAndGet() >= 2) {
+                    enteredWrites[i].countDown()
+                    interruptUnblocksWrite[i].await(10, TimeUnit.SECONDS)
+                    return -1
+                }
+                return count
+            }
+            override fun headPosition(): Long = 0L
+            override fun interrupt() {
+                stalledInterruptsEntered.countDown()
+                interruptUnblocksWrite[i].countDown()
+                allowStalledInterrupts.await(10, TimeUnit.SECONDS)
+                stalledInterruptsFinished.countDown()
+            }
+            override fun release() {}
+        }
+
+        val engine = PracticeEngine(sr, {
+            val idx = sinkIndex.getAndIncrement()
+            if (idx < stalledCount) stalledSink(idx) else fifthSink
+        })
+        try {
+            for (i in 0 until stalledCount) {
+                engine.start(loop(), 60)
+                assertTrue("session $i reached blocking write", enteredWrites[i].await(5, TimeUnit.SECONDS))
+                engine.stop()
+            }
+            assertTrue("all 4 prior interrupts entered and stalled", stalledInterruptsEntered.await(5, TimeUnit.SECONDS))
+            assertEquals("first 4 interrupts must still be stalled", stalledCount.toLong(), stalledInterruptsFinished.count)
+            assertTrue("sink gate is free before 5th session", waitUntil { engine.openStreams == 0 })
+
+            // Start a 5th session and stop it while the first 4 interrupts remain stalled.
+            engine.start(loop(), 60)
+            assertTrue("5th sink reached blocking write", waitUntil { fifthSink.writing })
+            val t0 = System.nanoTime()
+            engine.stop()
+            val tookMs = (System.nanoTime() - t0) / 1_000_000
+
+            assertEquals("first 4 interrupts remained stalled", stalledCount.toLong(), stalledInterruptsFinished.count)
+            assertEquals("stall latch still held", 1L, allowStalledInterrupts.count)
+            assertTrue("5th sink was interrupted immediately", fifthSink.interrupted)
+            assertTrue("5th sink was released before stop returned", fifthSink.released)
+            assertTrue("5th stop took $tookMs ms (must not queue behind stalled interrupts)", tookMs < 300)
+            assertEquals(0, engine.openStreams)
+            assertFalse(engine.isRunning)
+        } finally {
+            allowStalledInterrupts.countDown()
+            interruptUnblocksWrite.forEach { it.countDown() }
+            engine.stop()
+            assertTrue("stalled interrupts exited cleanly", stalledInterruptsFinished.await(5, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun stopDoesNotBlockOnStalledFailureOrCompletionCallback() {
+        val enteredFailure = CountDownLatch(1)
+        val allowFailureReturn = CountDownLatch(1)
+        val failureDone = CountDownLatch(1)
+        val enteredFinished = CountDownLatch(1)
+        val allowFinishedReturn = CountDownLatch(1)
+        val finishedDone = CountDownLatch(1)
+
+        val failEngine = PracticeEngine(sr, FakeSinks { FakeSink(failAfterWrites = 2) })
+        val finishEngine = PracticeEngine(sr, FakeSinks())
+        try {
+            // Case 1: stalled onFailure callback must not hold engine lock across stop().
+            failEngine.start(
+                loop(),
+                60,
+                onFailure = {
+                    enteredFailure.countDown()
+                    allowFailureReturn.await(10, TimeUnit.SECONDS)
+                    failureDone.countDown()
+                },
+            )
+            assertTrue("entered onFailure callback", enteredFailure.await(5, TimeUnit.SECONDS))
+            val t0 = System.nanoTime()
+            failEngine.stop()
+            val failStopMs = (System.nanoTime() - t0) / 1_000_000
+            assertEquals("onFailure callback remained blocked during stop()", 1L, allowFailureReturn.count)
+            assertEquals("onFailure had not returned yet", 1L, failureDone.count)
+            assertTrue("stop() took $failStopMs ms while onFailure was stalled", failStopMs < 200)
+            assertFalse(failEngine.isRunning)
+            assertNull(failEngine.sessionId)
+            assertEquals(0, failEngine.openStreams)
+            allowFailureReturn.countDown()
+            assertTrue("onFailure exited cleanly after unblocking", failureDone.await(5, TimeUnit.SECONDS))
+
+            // Case 2: stalled onFinished callback must not hold engine lock across stop().
+            finishEngine.start(
+                ChordChangeScript(2, sounds, sr, seconds = 1),
+                240,
+                onFinished = {
+                    enteredFinished.countDown()
+                    allowFinishedReturn.await(10, TimeUnit.SECONDS)
+                    finishedDone.countDown()
+                },
+            )
+            assertTrue("entered onFinished callback", enteredFinished.await(5, TimeUnit.SECONDS))
+            val t1 = System.nanoTime()
+            finishEngine.stop()
+            val finishStopMs = (System.nanoTime() - t1) / 1_000_000
+            assertEquals("onFinished callback remained blocked during stop()", 1L, allowFinishedReturn.count)
+            assertEquals("onFinished had not returned yet", 1L, finishedDone.count)
+            assertTrue("stop() took $finishStopMs ms while onFinished was stalled", finishStopMs < 200)
+            assertFalse(finishEngine.isRunning)
+            assertNull(finishEngine.sessionId)
+            assertEquals(0, finishEngine.openStreams)
+            allowFinishedReturn.countDown()
+            assertTrue("onFinished exited cleanly after unblocking", finishedDone.await(5, TimeUnit.SECONDS))
+        } finally {
+            allowFailureReturn.countDown()
+            allowFinishedReturn.countDown()
+            failEngine.stop()
+            finishEngine.stop()
         }
     }
 

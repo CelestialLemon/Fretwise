@@ -7,8 +7,8 @@ import android.media.AudioTrack
 import android.os.Process
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.Semaphore
+import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -461,8 +461,9 @@ class PresentationClock(private val sampleRate: Int) {
  * Plays a [StepScript] on its own audio thread. One engine plays one stream at a time; [start] replaces whatever was
  * playing.
  *
- * - Every session has a monotonic id. A callback is only delivered while its session is still the current one, and
- *   it is delivered under the engine lock, so a session that was stopped or replaced can never report.
+ * - Every session has a monotonic id. The session claims callback delivery and clears engine state under the engine
+ *   lock, then invokes the callback after releasing the lock so a slow or blocked callback can never stall [stop] or
+ *   [start].
  * - [stop] triggers [PcmSink.interrupt] asynchronously and waits within a single [StopJoinMs] budget for the worker
  *   and interrupt to finish, so the caller is never blocked indefinitely even if [PcmSink.interrupt] stalls behind
  *   [PcmSink.release]. Writes and the final drain check for cancellation between every block.
@@ -694,17 +695,21 @@ open class PracticeEngine(
                 sinkGate.release()
             }
         }
+        val deliverOutcome: Outcome
+        val summary: PracticeSummary?
         synchronized(lock) {
             if (session !== mine || !mine.active) return
             mine.markCancelled()
             session = null
             // This thread is ending by itself; nobody needs to join it (and a callback calling stop() mustn't).
             if (thread === Thread.currentThread()) thread = null
-            when (outcome) {
-                Outcome.Completed -> onFinished(mine.renderer.summary())
-                Outcome.Failed -> onFailure()
-                Outcome.Cancelled -> Unit
-            }
+            deliverOutcome = outcome
+            summary = if (outcome == Outcome.Completed) mine.renderer.summary() else null
+        }
+        when (deliverOutcome) {
+            Outcome.Completed -> onFinished(summary!!)
+            Outcome.Failed -> onFailure()
+            Outcome.Cancelled -> Unit
         }
     }
 
@@ -782,20 +787,19 @@ open class PracticeEngine(
         /** Consecutive writes that take nothing before the stream counts as stuck (about 0.4 s). */
         const val MaxIdleWrites = 200
         const val IdleWriteSleepMs = 2L
-        private const val InterruptPoolSize = 4
         private const val InterruptKeepAliveSeconds = 1L
         private val interruptThreadId = AtomicInteger()
         private val interruptExecutor: ThreadPoolExecutor = ThreadPoolExecutor(
-            InterruptPoolSize,
-            InterruptPoolSize,
+            0,
+            Int.MAX_VALUE,
             InterruptKeepAliveSeconds,
             TimeUnit.SECONDS,
-            LinkedBlockingQueue(),
+            SynchronousQueue(),
         ) { runnable ->
             Thread(runnable, "practice-interrupt-${interruptThreadId.incrementAndGet()}").apply {
                 isDaemon = true
             }
-        }.apply { allowCoreThreadTimeOut(true) }
+        }
     }
 }
 

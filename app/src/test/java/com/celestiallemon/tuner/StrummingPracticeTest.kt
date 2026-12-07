@@ -689,6 +689,67 @@ class StrummingPracticeTest {
         }
     }
 
+    @Test
+    fun queuedSaveCompletionNeverOverwritesLaterDraftRenameEvenMatchingAutoName() {
+        val executor = Executors.newSingleThreadExecutor()
+        val gate = CountDownLatch(1)
+        try {
+            val vm = viewModel(io = executor.asCoroutineDispatcher())
+            assertTrue(waitUntil { idle(); vm.state.value.loaded })
+            assertEquals("", vm.state.value.editor.name)
+            assertNull(vm.state.value.editingSaved)
+
+            // Queue Save #1 on an unnamed fresh draft while disk IO is blocked.
+            executor.execute { gate.await() }
+            vm.save()
+            idle()
+            assertNull(vm.state.value.editingSaved)
+
+            // Rename to "Foo", queue Save #2, then rename to "Pattern 1" (colliding with Save #1's auto-name).
+            vm.rename("Foo")
+            idle()
+            vm.save()
+            idle()
+            vm.rename("Pattern 1")
+            idle()
+            assertEquals("Pattern 1", vm.state.value.editor.name)
+
+            // Let both queued writes complete.
+            gate.countDown()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.singleOrNull()?.name == "Foo" })
+            vm.flush()
+
+            // Editor keeps the newer rename "Pattern 1" and stays dirty; library has 1 pattern named "Foo".
+            assertEquals("Pattern 1", vm.state.value.editor.name)
+            assertTrue("editor remains dirty", vm.state.value.dirty)
+            assertTrue("editor remains unsaved", vm.state.value.unsaved)
+            assertTrue("Save remains enabled for the newer name", vm.state.value.canSave)
+            assertEquals(1, vm.state.value.saved.size)
+            assertEquals("Foo", vm.state.value.saved.single().name)
+            val onDisk1 = StrumPatternStore(file).load().patterns
+            assertEquals(1, onDisk1.size)
+            assertEquals("Foo", onDisk1.single().name)
+            val savedId = onDisk1.single().id
+            assertEquals(savedId, vm.state.value.editingSaved?.id)
+            assertEquals(savedId, vm.state.value.editor.id)
+
+            // Saving once more updates that single pattern in place to "Pattern 1" and clears dirty state.
+            vm.save()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.singleOrNull()?.name == "Pattern 1" && !vm.state.value.unsaved })
+            vm.flush()
+            assertEquals(1, vm.state.value.saved.size)
+            assertEquals(savedId, vm.state.value.saved.single().id)
+            assertEquals("Pattern 1", vm.state.value.saved.single().name)
+            assertEquals("Pattern 1", StrumPatternStore(file).load().patterns.single().name)
+            assertEquals("Pattern 1", vm.state.value.editor.name)
+            assertFalse(vm.state.value.unsaved)
+            assertFalse(vm.state.value.canSave)
+        } finally {
+            gate.countDown()
+            executor.shutdownNow()
+        }
+    }
+
     // ---- Review regressions: stale callbacks ---------------------------------------------------------------------
 
     /** Records what each start asked for, and plays nothing. */

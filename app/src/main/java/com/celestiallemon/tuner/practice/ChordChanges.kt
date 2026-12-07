@@ -251,8 +251,8 @@ class ChordChangesViewModel @JvmOverloads constructor(
     }
 
     fun stop() {
-        engine.stop()
         _state.update { if (it.running) it.copy(running = false) else it }
+        engine.stop()
     }
 
     /** Back to the picker from the summary. */
@@ -260,7 +260,7 @@ class ChordChangesViewModel @JvmOverloads constructor(
 
     fun playhead(): PracticePlayhead? = engine.playhead()
 
-    override fun onCleared() = engine.stop()
+    override fun onCleared() = stop()
 
     companion object {
         const val PrefsName = "chord_changes"
