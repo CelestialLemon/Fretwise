@@ -914,6 +914,117 @@ class StrummingPracticeTest {
         }
     }
 
+    @Test
+    fun discardUndoPreservesCompletedRenameAndRestoresStrokeEdits() {
+        val executor = Executors.newSingleThreadExecutor()
+        val gate = CountDownLatch(1)
+        try {
+            val vm = viewModel(io = executor.asCoroutineDispatcher())
+            assertTrue(waitUntil { idle(); vm.state.value.loaded })
+            vm.clear()
+            vm.cycle(0); vm.cycle(2); vm.cycle(4); vm.cycle(6) // D-D-D-D-
+            vm.save("Old")
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 1 })
+            vm.flush()
+
+            val oldId = vm.state.value.saved.single().id!!
+
+            // Edit a stroke on saved pattern "Old", trigger rename to "New" while blocked on disk write,
+            // then open a starter pattern before the rename write completes.
+            vm.cycle(1) // DUD-D-D-
+            assertEquals("DUD-D-D-", vm.state.value.editor.strokeCode())
+            assertTrue(vm.state.value.dirty)
+
+            executor.execute { gate.await() }
+            vm.rename("New")
+            idle()
+            vm.open(StarterPatterns.first())
+            idle()
+            assertEquals(StarterPatterns.first(), vm.state.value.editor)
+
+            val discard = vm.inbox.last { it.text == "Discarded unsaved changes to Old" }
+            assertNotNull(discard.undo)
+
+            // Unblock the rename write so saved now holds "New".
+            gate.countDown()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.single().name == "New" })
+            vm.flush()
+            assertEquals("New", StrumPatternStore(file).load().patterns.single().name)
+
+            // Undo the discard: restored editor adopts the completed rename "New" while keeping the stroke edit.
+            discard.undo!!()
+            idle()
+            assertEquals("New", vm.state.value.editor.name)
+            assertEquals("DUD-D-D-", vm.state.value.editor.strokeCode())
+            assertEquals(oldId, vm.state.value.editor.id)
+            assertEquals("New", vm.state.value.source?.name)
+            assertEquals("New", vm.state.value.editingSaved?.name)
+            assertTrue(vm.state.value.unsaved)
+            assertTrue(vm.state.value.canSave)
+
+            // Saving preserves "New" and writes the restored stroke edit to disk and saved state.
+            vm.save()
+            assertTrue(waitUntil { idle(); !vm.state.value.unsaved })
+            vm.flush()
+
+            val saved = vm.state.value.saved.single()
+            assertEquals(oldId, saved.id)
+            assertEquals("New", saved.name)
+            assertEquals("DUD-D-D-", saved.strokeCode())
+            val onDisk = StrumPatternStore(file).load().patterns.single()
+            assertEquals(oldId, onDisk.id)
+            assertEquals("New", onDisk.name)
+            assertEquals("DUD-D-D-", onDisk.strokeCode())
+            assertEquals("New", vm.state.value.editor.name)
+            assertEquals("DUD-D-D-", vm.state.value.editor.strokeCode())
+            assertFalse(vm.state.value.unsaved)
+            assertFalse(vm.state.value.dirty)
+        } finally {
+            gate.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun discardUndoAfterDeletingSavedPatternDetachesDraftCleanly() {
+        val vm = viewModel()
+        vm.clear()
+        vm.cycle(0); vm.cycle(2); vm.cycle(4); vm.cycle(6) // D-D-D-D-
+        vm.save("Old")
+        vm.flush()
+
+        val old = vm.state.value.saved.single()
+        vm.cycle(1) // DUD-D-D-
+        vm.open(StarterPatterns.first())
+        val discard = vm.inbox.last { it.text == "Discarded unsaved changes to Old" }
+
+        // Delete the original saved pattern while the discard Undo is still pending.
+        vm.delete(old)
+        vm.flush()
+        assertTrue(vm.state.value.saved.isEmpty())
+
+        // Undoing the discard restores the strokes as a clean, detached unsaved draft without a stale id.
+        discard.undo!!()
+        assertNull(vm.state.value.source)
+        assertNull(vm.state.value.editor.id)
+        assertNull(vm.state.value.editingSaved)
+        assertEquals("Old", vm.state.value.editor.name)
+        assertEquals("DUD-D-D-", vm.state.value.editor.strokeCode())
+        assertTrue(vm.state.value.unsaved)
+        assertTrue(vm.state.value.canSave)
+        assertNull(app.getSharedPreferences(StrummingViewModel.PrefsName, Context.MODE_PRIVATE).getString("open", null))
+
+        // Saving creates a fresh saved pattern with the restored name and strokes.
+        vm.save()
+        vm.flush()
+        val recreated = vm.state.value.saved.single()
+        assertNotEquals(old.id, recreated.id)
+        assertEquals("Old", recreated.name)
+        assertEquals("DUD-D-D-", recreated.strokeCode())
+        assertEquals(listOf(recreated), StrumPatternStore(file).load().patterns)
+        assertFalse(vm.state.value.unsaved)
+    }
+
     // ---- Review regressions: stale callbacks ---------------------------------------------------------------------
 
     /** Records what each start asked for, and plays nothing. */

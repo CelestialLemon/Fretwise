@@ -196,13 +196,15 @@ class StrummingViewModel @JvmOverloads constructor(
             val text = if (name.isBlank()) "Discarded your unsaved pattern" else "Discarded unsaved changes to $name"
             _messages.trySend(Message(text, undo = {
                 val curSaved = _state.value.saved
-                val restoredSource = before.source?.let { src ->
+                val prevSource = before.source
+                val restoredSource = prevSource?.let { src ->
                     if (src.isStarter) src else curSaved.firstOrNull { s -> s.id == src.id }
                 }
-                val restoredEditor = if (restoredSource == null && before.source != null && !before.source.isStarter) {
-                    before.editor.copy(id = null)
-                } else {
-                    before.editor
+                val restoredEditor = when {
+                    restoredSource == null -> before.editor.copy(id = null)
+                    before.editor.name == prevSource.name ->
+                        before.editor.copy(id = restoredSource.id, name = restoredSource.name)
+                    else -> before.editor.copy(id = restoredSource.id)
                 }
                 replaceEditor(restoredEditor, restoredSource)
             }))
