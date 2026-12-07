@@ -151,6 +151,9 @@ class MainActivity : ComponentActivity() {
                     metronome.stop()
                     stopStandaloneDrills()
                 }
+                // The drills also stop as soon as the screen loses the foreground (a dialog or translucent activity
+                // on top, multi-window focus moving away), not only once it is hidden.
+                LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { stopStandaloneDrills() }
                 // A standalone drill only plays while its own screen is showing: leaving it (back, another route,
                 // the Tuner tab) stops it straight away, without waiting for the exit animation.
                 LaunchedEffect(tab, practiceRoute) {
@@ -254,6 +257,7 @@ class MainActivity : ComponentActivity() {
                                         playhead = chordChanges::playhead,
                                         actions = ChordChangesActions(
                                             toggle = chordChanges::toggle,
+                                            move = chordChanges::move,
                                             setChords = chordChanges::setChords,
                                             setBpm = chordChanges::setBpm,
                                             start = {

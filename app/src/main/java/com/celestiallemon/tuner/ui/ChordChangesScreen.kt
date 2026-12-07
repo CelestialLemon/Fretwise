@@ -24,7 +24,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -75,6 +79,8 @@ import com.celestiallemon.tuner.practice.chordDrillFrame
 
 class ChordChangesActions(
     val toggle: (String) -> Unit = {},
+    /** Moves a chord one place earlier (-1) or later (+1) in the loop. */
+    val move: (String, Int) -> Unit = { _, _ -> },
     val setChords: (List<String>) -> Unit = {},
     val setBpm: (Int) -> Unit = {},
     val start: () -> Unit = {},
@@ -125,14 +131,29 @@ private fun DrillSetup(state: ChordChangesUiState, actions: ChordChangesActions,
         ) {
             Overline("Your loop · in this order", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp, start = 4.dp))
             Spacer(Modifier.height(8.dp))
-            LoopRow(state.chords, current = null, onRemove = if (state.chords.size > MinChordChanges) actions.toggle else null)
-            Text(
-                if (state.chords.size > MinChordChanges) "Tap a chord below to add it to the end; tap ✕ to take one out."
-                else "Tap chords below to add them. You need at least two.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Palette.Muted,
-                modifier = Modifier.padding(start = 4.dp, top = 6.dp),
-            )
+            var selected by remember { mutableStateOf<String?>(null) }
+            val picked = selected?.takeIf { it in state.chords }
+            LoopRow(state.chords, current = null, selected = picked, onSelect = { selected = if (picked == it) null else it })
+            if (picked != null) {
+                LoopEditBar(
+                    chord = picked,
+                    index = state.chords.indexOf(picked),
+                    size = state.chords.size,
+                    onMove = { delta -> actions.move(picked, delta) },
+                    onRemove = {
+                        actions.toggle(picked)
+                        selected = null
+                    },
+                )
+            } else {
+                Text(
+                    if (state.chords.size >= MinChordChanges) "Tap a chord in your loop to move it or take it out; tap chords below to add them."
+                    else "Tap chords below to add them. You need at least two.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.Muted,
+                    modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+                )
+            }
 
             Spacer(Modifier.height(14.dp))
             Overline("Quick picks", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp))
@@ -202,15 +223,13 @@ private fun DrillSetup(state: ChordChangesUiState, actions: ChordChangesActions,
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
-            Overline("Tempo · one change per beat", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp))
-            Spacer(Modifier.height(6.dp))
-            BpmControl(state.bpm, actions.setBpm, Modifier.fillMaxWidth())
             Spacer(Modifier.height(16.dp))
         }
 
-        // Start stays pinned at the bottom, within thumb reach.
+        // Tempo and Start stay pinned at the bottom, within thumb reach, however long the chord list is.
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            TempoBar(state.bpm, actions.setBpm, caption = "BPM · one change per beat")
+            Spacer(Modifier.height(10.dp))
             if (state.failed) {
                 Text(
                     "Couldn't play sound on this device just now. Try again.",
@@ -240,9 +259,18 @@ private fun DrillSetup(state: ChordChangesUiState, actions: ChordChangesActions,
     }
 }
 
-/** The chosen chords in loop order. With [onRemove], each has a ✕; [current] highlights the live one. */
+/**
+ * The chosen chords in loop order. [current] highlights the live one. With [onSelect], tapping a chord selects it
+ * ([selected]) so it can be moved or taken out.
+ */
 @Composable
-private fun LoopRow(chords: List<String>, current: Int?, onRemove: ((String) -> Unit)?, modifier: Modifier = Modifier) {
+private fun LoopRow(
+    chords: List<String>,
+    current: Int?,
+    modifier: Modifier = Modifier,
+    selected: String? = null,
+    onSelect: ((String) -> Unit)? = null,
+) {
     Row(
         modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -250,28 +278,71 @@ private fun LoopRow(chords: List<String>, current: Int?, onRemove: ((String) -> 
     ) {
         chords.forEachIndexed { i, name ->
             val live = current == i
+            val isSelected = selected == name
             Row(
                 Modifier
                     .height(48.dp)
                     .clip(CircleShape)
-                    .background(if (live) Palette.Brass else MaterialTheme.colorScheme.primaryContainer)
-                    .then(if (onRemove != null) Modifier.clickable(role = Role.Button, onClickLabel = "Remove $name") { onRemove(name) } else Modifier)
-                    .padding(start = 16.dp, end = if (onRemove != null) 10.dp else 16.dp),
+                    .background(if (live || isSelected) Palette.Brass else MaterialTheme.colorScheme.primaryContainer)
+                    .then(
+                        if (onSelect != null) {
+                            Modifier
+                                .clickable(role = Role.Button, onClickLabel = "Move or remove $name") { onSelect(name) }
+                                .semantics { stateDescription = if (isSelected) "Selected, position ${i + 1}" else "Position ${i + 1}" }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     name,
                     style = MaterialTheme.typography.titleLarge,
-                    color = if (live) Palette.Background else MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = if (live || isSelected) Palette.Background else MaterialTheme.colorScheme.onPrimaryContainer,
                 )
-                if (onRemove != null) {
-                    Spacer(Modifier.width(6.dp))
-                    Icon(Icons.Rounded.Close, "Remove $name", tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
-                }
             }
             if (i < chords.lastIndex) Text("→", color = Palette.Faint, style = MaterialTheme.typography.titleMedium)
         }
         Text("↺", color = Palette.Faint, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+/** Move earlier / later / remove for the chord selected in the loop: one tap per move. */
+@Composable
+private fun LoopEditBar(chord: String, index: Int, size: Int, onMove: (Int) -> Unit, onRemove: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedButton(
+            onClick = { onMove(-1) },
+            enabled = index > 0,
+            modifier = Modifier.weight(1f).height(48.dp).semantics { contentDescription = "Move $chord earlier" },
+            contentPadding = PaddingValues(horizontal = 8.dp),
+        ) {
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, null, Modifier.size(20.dp))
+            Text("Earlier", maxLines = 1)
+        }
+        OutlinedButton(
+            onClick = { onMove(1) },
+            enabled = index < size - 1,
+            modifier = Modifier.weight(1f).height(48.dp).semantics { contentDescription = "Move $chord later" },
+            contentPadding = PaddingValues(horizontal = 8.dp),
+        ) {
+            Text("Later", maxLines = 1)
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(20.dp))
+        }
+        OutlinedButton(
+            onClick = onRemove,
+            enabled = size > MinChordChanges,
+            modifier = Modifier.weight(1f).height(48.dp).semantics { contentDescription = "Remove $chord" },
+            contentPadding = PaddingValues(horizontal = 8.dp),
+        ) {
+            Icon(Icons.Rounded.Close, null, Modifier.size(18.dp))
+            Text("Remove", maxLines = 1)
+        }
     }
 }
 
@@ -328,28 +399,41 @@ private fun DrillStage(state: ChordChangesUiState, playhead: () -> PracticePlayh
             }
         }
 
-        // Up next.
+        // Up next: the next chord, or on the last beat of the minute, the finish.
         val nextName = chords[f.next.coerceIn(0, chords.lastIndex)]
         Surface(
             Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainer,
         ) {
-            Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Overline(if (f.phase == DrillPhase.Active) "Next beat" else "First chord", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        nextName,
-                        style = MaterialTheme.typography.displaySmall,
-                        color = Palette.Bone,
-                        modifier = Modifier.semantics { contentDescription = "Next chord $nextName" },
-                    )
+            Row(Modifier.height(116.dp).padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (f.phase == DrillPhase.Active && f.finalBeat) {
+                    Column(Modifier.weight(1f)) {
+                        Overline("Last beat", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "Finish",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = Palette.Brass,
+                            modifier = Modifier.semantics { contentDescription = "Last beat, then finish" },
+                        )
+                    }
+                    Icon(Icons.Rounded.Flag, null, tint = Palette.Brass, modifier = Modifier.size(48.dp))
+                } else {
+                    Column(Modifier.weight(1f)) {
+                        Overline(if (f.phase == DrillPhase.Active) "Next beat" else "First chord", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            nextName,
+                            style = MaterialTheme.typography.displaySmall,
+                            color = Palette.Bone,
+                            modifier = Modifier.semantics { contentDescription = "Next chord $nextName" },
+                        )
+                    }
+                    ChordDiagramByName(nextName, Modifier.size(width = 78.dp, height = 92.dp))
                 }
-                ChordDiagramByName(nextName, Modifier.size(width = 78.dp, height = 92.dp))
             }
         }
         Spacer(Modifier.height(10.dp))
-        LoopRow(chords, current = f.current, onRemove = null)
+        LoopRow(chords, current = f.current)
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             HoldRepeatButton(Icons.Rounded.Remove, "Slower", enabled = state.bpm > MinBpm, size = 56.dp) {
@@ -470,9 +554,18 @@ private fun DrillSummary(result: ChordDrillResult, state: ChordChangesUiState, a
         Overline("Minute done", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
         Text("${result.changes}", fontSize = 96.sp, lineHeight = 100.sp, fontFamily = Display, color = Palette.Brass)
-        Text("chord changes in 1:00 at ${result.bpm} BPM", style = MaterialTheme.typography.titleMedium, color = Palette.Bone, textAlign = TextAlign.Center)
+        Text("chord changes in 1:00 ${result.tempoLabel}", style = MaterialTheme.typography.titleMedium, color = Palette.Bone, textAlign = TextAlign.Center)
+        if (!result.steadyTempo) {
+            Text(
+                "The tempo changed during the minute.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.Muted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
         Spacer(Modifier.height(16.dp))
-        LoopRow(result.chords, current = null, onRemove = null)
+        LoopRow(result.chords, current = null)
         Spacer(Modifier.height(28.dp))
         Button(
             onClick = actions.start,

@@ -42,24 +42,34 @@ class StrumPatternStore(private val file: File) {
         val skipped: Int = 0,
         /** True if an unreadable file couldn't be moved aside, so saving is off to protect it. */
         val saveBlocked: Boolean = false,
+        /** True if a file from a newer app couldn't be backed up, so saving is off to protect it. */
+        val backupFailed: Boolean = false,
     )
 
     @Volatile var saveBlocked = false
         private set
 
     fun load(): Loaded {
+        saveBlocked = false
         if (!file.exists()) return Loaded(emptyList())
         val root = try {
             json.parseToJsonElement(file.readText()).jsonObject
         } catch (e: Exception) {
             return moveAside()
         }
-        val version = runCatching { root["version"]?.jsonPrimitive?.intOrNull }.getOrNull() ?: Version
-        if (version > Version) {
-            // Written by a newer app: keep a copy before this version rewrites it in its own format.
-            runCatching { file.copyTo(File(file.parentFile, file.nameWithoutExtension + ".v$version.bak.json"), overwrite = true) }
-        }
         val entries = (root["patterns"] as? JsonArray) ?: return moveAside()
+        val version = runCatching { root["version"]?.jsonPrimitive?.intOrNull }.getOrNull() ?: Version
+        var backupFailed = false
+        if (version > Version) {
+            // Written by a newer app: keep a copy before this version rewrites it in its own format. If the copy
+            // can't be made, saving stays off so the newer file is never overwritten.
+            val backup = File(file.parentFile, file.nameWithoutExtension + ".v$version.bak.json")
+            backupFailed = runCatching {
+                file.copyTo(backup, overwrite = true)
+                check(backup.readBytes().contentEquals(file.readBytes())) { "backup differs" }
+            }.isFailure
+            if (backupFailed) saveBlocked = true
+        }
         var skipped = 0
         val patterns = entries.mapNotNull { element ->
             val stored = runCatching { json.decodeFromJsonElement<StoredPattern>(element as JsonObject) }.getOrNull()
@@ -67,7 +77,7 @@ class StrumPatternStore(private val file: File) {
             if (grid == null) skipped++
             grid
         }.distinctBy { it.id }
-        return Loaded(patterns, skipped = skipped)
+        return Loaded(patterns, skipped = skipped, saveBlocked = backupFailed, backupFailed = backupFailed)
     }
 
     private fun moveAside(): Loaded {

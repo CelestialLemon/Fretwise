@@ -164,10 +164,10 @@ fun StrummingScreen(
                 Spacer(Modifier.height(10.dp))
                 EditorCard(state, shown, actions, onRename = { renaming = true }, modifier = Modifier.padding(horizontal = 16.dp))
                 Spacer(Modifier.height(12.dp))
-                PlayerCard(state, shown, actions, Modifier.padding(horizontal = 16.dp))
+                PlayerCard(state, actions, Modifier.padding(horizontal = 16.dp))
                 Spacer(Modifier.height(16.dp))
             }
-            PlayBar(state, actions, Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+            PlayBar(state, shown, actions, Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
         }
     }
 
@@ -246,7 +246,7 @@ private fun EditorCard(state: StrummingUiState, frame: StrumFrame, actions: Stru
                 }
             }
             Spacer(Modifier.height(12.dp))
-            StrumGridEditor(grid, activeSlot = frame.slot, onTap = actions.cycle)
+            StrumGridEditor(grid, activeSlot = frame.slot, soundingStroke = frame.stroke, onTap = actions.cycle)
             Text(
                 "Tap a slot to cycle rest → ↓ → ↑ (↑ first on the in-between slots)",
                 style = MaterialTheme.typography.bodySmall,
@@ -302,7 +302,7 @@ private fun EditorCard(state: StrummingUiState, frame: StrumFrame, actions: Stru
                 if (editing != null) {
                     OutlinedButton(
                         onClick = { actions.save(null, true) },
-                        enabled = !grid.isSilent && !state.saveBlocked,
+                        enabled = state.loaded && !grid.isSilent && !state.saveBlocked,
                         modifier = Modifier.height(52.dp),
                     ) { Text("Save copy") }
                 }
@@ -311,15 +311,26 @@ private fun EditorCard(state: StrummingUiState, frame: StrumFrame, actions: Stru
     }
 }
 
-/** The pattern as rows of big tap targets, at most two beats of 16ths (or four of 8ths) per row. */
+/**
+ * The pattern as rows of big tap targets, at most two beats of 16ths (or four of 8ths) per row. The [activeSlot] shows
+ * [soundingStroke], the stroke that was queued for it and is being heard, even if the slot was edited since.
+ */
 @Composable
-fun StrumGridEditor(grid: StrumGrid, activeSlot: Int?, onTap: (Int) -> Unit, modifier: Modifier = Modifier) {
+fun StrumGridEditor(grid: StrumGrid, activeSlot: Int?, onTap: (Int) -> Unit, modifier: Modifier = Modifier, soundingStroke: StrumDir? = null) {
     val perRow = 8
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (rowStart in 0 until grid.stepCount step perRow) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (step in rowStart until minOf(rowStart + perRow, grid.stepCount)) {
-                    StrumSlotTile(grid, step, active = step == activeSlot, onTap = { onTap(step) }, modifier = Modifier.weight(1f))
+                    val active = step == activeSlot
+                    StrumSlotTile(
+                        grid,
+                        step,
+                        active = active,
+                        dir = if (active && soundingStroke != null) soundingStroke else grid.strokes[step],
+                        onTap = { onTap(step) },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
                 // Keep tiles the same width in a short last row.
                 val missing = rowStart + perRow - grid.stepCount
@@ -330,8 +341,7 @@ fun StrumGridEditor(grid: StrumGrid, activeSlot: Int?, onTap: (Int) -> Unit, mod
 }
 
 @Composable
-private fun StrumSlotTile(grid: StrumGrid, step: Int, active: Boolean, onTap: () -> Unit, modifier: Modifier) {
-    val dir = grid.strokes[step]
+private fun StrumSlotTile(grid: StrumGrid, step: Int, active: Boolean, dir: StrumDir, onTap: () -> Unit, modifier: Modifier) {
     val onBeat = grid.isOnBeat(step)
     val label = grid.label(step)
     val bg = when {
@@ -375,19 +385,22 @@ private fun StrumSlotTile(grid: StrumGrid, step: Int, active: Boolean, onTap: ()
     }
 }
 
+private fun strumStatus(state: StrummingUiState, frame: StrumFrame): String = when {
+    state.mode == StrumPlayMode.Stopped -> "Listen first, then play along"
+    frame.countInBeat > 0 -> "Count-in ${frame.countInBeat} of ${state.editor.beats}"
+    state.mode == StrumPlayMode.Listen -> "Listening · bar ${frame.bar}"
+    else -> "Play along · bar ${frame.bar}"
+}
+
 @Composable
-private fun PlayerCard(state: StrummingUiState, frame: StrumFrame, actions: StrummingActions, modifier: Modifier) {
+private fun PlayerCard(state: StrummingUiState, actions: StrummingActions, modifier: Modifier) {
     Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            val status = when {
-                state.mode == StrumPlayMode.Stopped -> "Listen first, then play along"
-                frame.countInBeat > 0 -> "Count-in ${frame.countInBeat} of ${state.editor.beats}"
-                state.mode == StrumPlayMode.Listen -> "Listening · bar ${frame.bar}"
-                else -> "Play along · bar ${frame.bar}"
-            }
-            Text(status, style = MaterialTheme.typography.titleMedium, color = if (state.playing) Palette.Brass else Palette.Muted)
-            Spacer(Modifier.height(8.dp))
-            BpmControl(state.bpm, actions.setBpm, Modifier.fillMaxWidth(), caption = if (frame.audibleBpm != null) "BPM · playing ${frame.audibleBpm}" else "BPM")
+            Text(
+                if (state.playing) "Sound mix" else "Listen first, then play along",
+                style = MaterialTheme.typography.titleMedium,
+                color = Palette.Muted,
+            )
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ToggleChip("Click", state.click, actions.setClick, Modifier.weight(1f))
@@ -411,30 +424,42 @@ private fun ToggleChip(label: String, on: Boolean, onChange: (Boolean) -> Unit, 
     )
 }
 
-/** Listen / Play along, or one big Stop while playing. Pinned at the bottom, within thumb reach. */
+/** Status (while playing), tempo, then Listen / Play along (or one big Stop). Pinned at the bottom, within thumb reach. */
 @Composable
-private fun PlayBar(state: StrummingUiState, actions: StrummingActions, modifier: Modifier) {
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+private fun PlayBar(state: StrummingUiState, frame: StrumFrame, actions: StrummingActions, modifier: Modifier) {
+    Column(modifier.fillMaxWidth()) {
         if (state.playing) {
-            Button(
-                onClick = actions.stop,
-                modifier = Modifier.weight(1f).height(64.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.onSurface, contentColor = MaterialTheme.colorScheme.background),
-            ) {
-                Icon(Icons.Rounded.Stop, null, Modifier.size(24.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Stop", style = MaterialTheme.typography.titleMedium)
-            }
-        } else {
-            OutlinedButton(onClick = actions.listen, modifier = Modifier.weight(1f).height(64.dp)) {
-                Icon(Icons.Rounded.Hearing, null, Modifier.size(22.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Listen", style = MaterialTheme.typography.titleMedium)
-            }
-            Button(onClick = actions.practice, modifier = Modifier.weight(1f).height(64.dp)) {
-                Icon(Icons.Rounded.PlayArrow, null, Modifier.size(24.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Play along", style = MaterialTheme.typography.titleMedium)
+            Text(
+                strumStatus(state, frame),
+                style = MaterialTheme.typography.titleMedium,
+                color = Palette.Brass,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 6.dp),
+            )
+        }
+        TempoBar(state.bpm, actions.setBpm, caption = if (frame.audibleBpm != null) "BPM · playing ${frame.audibleBpm}" else "BPM")
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (state.playing) {
+                Button(
+                    onClick = actions.stop,
+                    modifier = Modifier.weight(1f).height(64.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.onSurface, contentColor = MaterialTheme.colorScheme.background),
+                ) {
+                    Icon(Icons.Rounded.Stop, null, Modifier.size(24.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Stop", style = MaterialTheme.typography.titleMedium)
+                }
+            } else {
+                OutlinedButton(onClick = actions.listen, modifier = Modifier.weight(1f).height(64.dp)) {
+                    Icon(Icons.Rounded.Hearing, null, Modifier.size(22.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Listen", style = MaterialTheme.typography.titleMedium)
+                }
+                Button(onClick = actions.practice, modifier = Modifier.weight(1f).height(64.dp)) {
+                    Icon(Icons.Rounded.PlayArrow, null, Modifier.size(24.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Play along", style = MaterialTheme.typography.titleMedium)
+                }
             }
         }
     }

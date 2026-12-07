@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicLong
 
 /** Beats of count-in before the minute starts: one bar of 4/4. */
 const val ChordCountInBeats = 4
@@ -68,6 +69,8 @@ data class ChordDrillFrame(
     val remainingMillis: Long,
     /** The tempo the beat on the speaker was played at. */
     val audibleBpm: Int?,
+    /** The beat being heard is the last of the minute: there is no next chord, only the finish. */
+    val finalBeat: Boolean = false,
 )
 
 /** Maps the speaker position to what the drill screen shows. */
@@ -104,6 +107,7 @@ fun chordDrillFrame(
             beatFraction = playhead.fraction,
             remainingMillis = playhead.remainingMillis ?: full,
             audibleBpm = mark.bpm,
+            finalBeat = playhead.isFinalStep,
         )
     }
 }
@@ -113,6 +117,15 @@ fun toggleChord(selection: List<String>, chord: String): List<String> = when {
     chord in selection -> if (selection.size > MinChordChanges) selection - chord else selection
     selection.size >= MaxChordChanges -> selection
     else -> selection + chord
+}
+
+/** Moves [chord] one place earlier ([delta] = -1) or later (+1) in the loop; at either end it stays put. */
+fun moveChord(selection: List<String>, chord: String, delta: Int): List<String> {
+    val from = selection.indexOf(chord)
+    if (from < 0) return selection
+    val to = (from + delta).coerceIn(0, selection.lastIndex)
+    if (to == from) return selection
+    return selection.toMutableList().apply { add(to, removeAt(from)) }
 }
 
 /** Quick picks for common beginner changes. */
@@ -126,7 +139,23 @@ val ChordChangePresets: List<List<String>> = listOf(
     listOf("C", "Am", "F", "G"),
 )
 
-data class ChordDrillResult(val changes: Long, val bpm: Int, val chords: List<String>)
+/**
+ * A finished minute. [bpm] is the tempo it ended at; [minBpm]..[maxBpm] is the range it was played at, which differs
+ * only if the tempo was changed during the minute.
+ */
+data class ChordDrillResult(
+    val changes: Long,
+    val bpm: Int,
+    val chords: List<String>,
+    val minBpm: Int = bpm,
+    val maxBpm: Int = bpm,
+) {
+    val steadyTempo: Boolean get() = minBpm == maxBpm
+
+    /** "at 70 BPM", or for a minute whose tempo changed, the range it covered and where it ended. */
+    val tempoLabel: String
+        get() = if (steadyTempo) "at $bpm BPM" else "at $minBpm–$maxBpm BPM, ending at $bpm"
+}
 
 data class ChordChangesUiState(
     val chords: List<String> = listOf("C", "G"),
@@ -136,6 +165,8 @@ data class ChordChangesUiState(
     val running: Boolean = false,
     val result: ChordDrillResult? = null,
     val failed: Boolean = false,
+    /** Id of the running (or last) drill; callbacks from any other drill are ignored. */
+    val session: Long = 0L,
 ) {
     val canStart: Boolean get() = chords.size >= MinChordChanges
 }
@@ -151,6 +182,7 @@ class ChordChangesViewModel @JvmOverloads constructor(
 ) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences(PrefsName, Context.MODE_PRIVATE)
 
+    private val sessions = AtomicLong()
     private val _state = MutableStateFlow(loadSettings())
     val state: StateFlow<ChordChangesUiState> = _state.asStateFlow()
 
@@ -174,6 +206,9 @@ class ChordChangesViewModel @JvmOverloads constructor(
 
     fun toggle(chord: String) = setChords(toggleChord(_state.value.chords, chord))
 
+    /** Moves [chord] one place earlier (-1) or later (+1) in the loop. */
+    fun move(chord: String, delta: Int) = setChords(moveChord(_state.value.chords, chord, delta))
+
     fun setChords(chords: List<String>) {
         val clean = chords.filter { ChordLibrary.find(it) != null }.distinct().take(MaxChordChanges)
         if (clean.size < MinChordChanges) return
@@ -195,14 +230,23 @@ class ChordChangesViewModel @JvmOverloads constructor(
         val s = _state.value
         if (!s.canStart) return
         val chords = s.chords
-        _state.update { it.copy(running = true, result = null, failed = false, drillChords = chords) }
+        val id = sessions.incrementAndGet()
+        _state.update { it.copy(running = true, result = null, failed = false, drillChords = chords, session = id) }
+        // Callbacks come from the audio thread. Each checks, in the same atomic update, that its drill is still the
+        // one running, so a drill that was stopped or replaced can never overwrite a newer one.
         engine.start(
             ChordChangeScript(chords.size, sounds, engine.sampleRate),
             s.bpm,
-            onFinished = { changes ->
-                _state.update { it.copy(running = false, result = ChordDrillResult(changes, it.bpm, chords)) }
+            onFinished = { summary ->
+                _state.update {
+                    if (it.session != id || !it.running) it
+                    else it.copy(
+                        running = false,
+                        result = ChordDrillResult(summary.activeSteps, summary.endBpm, chords, summary.minBpm, summary.maxBpm),
+                    )
+                }
             },
-            onFailure = { _state.update { it.copy(running = false, failed = true) } },
+            onFailure = { _state.update { if (it.session != id || !it.running) it else it.copy(running = false, failed = true) } },
         )
     }
 

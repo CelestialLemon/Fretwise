@@ -3,39 +3,54 @@ package com.celestiallemon.tuner
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.celestiallemon.tuner.metronome.MetronomeViewModel
+import com.celestiallemon.tuner.metronome.TimeSignature
 import com.celestiallemon.tuner.practice.ChordChangesViewModel
+import com.celestiallemon.tuner.practice.PracticeEngine
+import com.celestiallemon.tuner.practice.StrumPlayMode
 import com.celestiallemon.tuner.practice.StrummingViewModel
+import com.celestiallemon.tuner.repertoire.RepertoireViewModel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import kotlin.math.roundToInt
 
 /**
- * Walks the real app from the Practice tab, the way it is used: into the standalone drills and back, and into the
- * song-linked tools, which must be unchanged.
+ * Walks the real app from the Practice tab, the way it is used: tapping the real buttons, with the production audio
+ * code writing to an [android.media.AudioTrack] that plays in real time ([RealtimeAudioTrack]). Each drill must
+ * really start sounding (samples reach the track; a failed audio init fails the test) and must really stop (the
+ * stream is released and nothing more is written) on Stop, Back, a tab switch, ON_PAUSE and ON_STOP.
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(application = Application::class, sdk = [36], qualifiers = "w392dp-h850dp-xxhdpi")
+@Config(application = Application::class, sdk = [36], qualifiers = "w392dp-h850dp-xxhdpi", shadows = [RealtimeAudioTrack::class])
 class PracticeEntryTest {
     @get:Rule val compose = createEmptyComposeRule()
 
@@ -44,6 +59,17 @@ class PracticeEntryTest {
 
     @Before
     fun launch() {
+        RealtimeAudioTrack.reset()
+        // AndroidX caches the first Application in AndroidViewModelFactory across tests in the same Robolectric
+        // sandbox; clear it so each test's ViewModels use this test's fresh filesDir and SharedPreferences.
+        ViewModelProvider.AndroidViewModelFactory::class.java.declaredFields
+            .filter {
+                java.lang.reflect.Modifier.isStatic(it.modifiers) &&
+                    ViewModelProvider.AndroidViewModelFactory::class.java.isAssignableFrom(it.type)
+            }
+            .forEach { it.isAccessible = true; it.set(null, null) }
+        // A fresh install: no songs yet, so the bundled charts are seeded as songs.
+        File(app.filesDir, "repertoire.json").delete()
         app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().clear().commit()
         val intent = Intent(app, MainActivity::class.java).putExtra("tab", "Practice")
         scenario = ActivityScenario.launch(intent)
@@ -51,7 +77,11 @@ class PracticeEntryTest {
     }
 
     @After
-    fun close() = scenario.close()
+    fun close() {
+        scenario.close()
+        // Whatever a test did, closing the app leaves no stream open.
+        assertTrue("every AudioTrack is released", waitUntil { RealtimeAudioTrack.liveCount == 0 })
+    }
 
     private inline fun <reified T : androidx.lifecycle.ViewModel> vm(): T {
         var out: T? = null
@@ -60,6 +90,26 @@ class PracticeEntryTest {
     }
 
     private fun systemBack() = scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+
+    /** The drill really plays: its stream opened and samples are reaching the speaker. */
+    private fun assertSounding(engine: PracticeEngine, what: String) {
+        compose.waitForIdle()
+        assertTrue("$what: engine running", engine.isRunning)
+        assertTrue("$what: samples reach the AudioTrack", waitUntil { engine.submittedFrames > RealtimeAudioTrack.BufferFrames })
+        assertTrue("$what: still running once audio flows (no init failure)", engine.isRunning)
+        assertEquals("$what: one stream", 1, engine.openStreams)
+        assertEquals("$what: one live AudioTrack", 1, RealtimeAudioTrack.liveCount)
+    }
+
+    /** The drill is silent: the stream is released and nothing more is written to any track. */
+    private fun assertSilent(engine: PracticeEngine, what: String) {
+        compose.waitForIdle()
+        assertFalse("$what: engine stopped", engine.isRunning)
+        assertTrue("$what: stream released", waitUntil { engine.openStreams == 0 && RealtimeAudioTrack.liveCount == 0 })
+        val written = RealtimeAudioTrack.framesWritten.get()
+        Thread.sleep(60)
+        assertEquals("$what: nothing more written", written, RealtimeAudioTrack.framesWritten.get())
+    }
 
     @Test
     fun practiceTabOpensChordChangesAndStrummingAndComesBack() {
@@ -76,74 +126,163 @@ class PracticeEntryTest {
     }
 
     @Test
-    fun songLinkedToolsStillOpenAsBefore() {
-        // Chords opens the song-aware chord practice, with its progression and pair drills.
-        compose.onNodeWithText("Chords").performScrollTo().performClick()
-        compose.onNodeWithText("Progression").assertExists()
-        compose.onNodeWithText("Pair drill").assertExists()
-        compose.onNodeWithText("Start drill").performScrollTo().assertExists()
+    fun chordChangesButtonsReallyStartAndStopTheSound() {
+        val chords = vm<ChordChangesViewModel>()
+        val metronome = vm<MetronomeViewModel>()
+        compose.onNodeWithText("Chord changes").performScrollTo().performClick()
+
+        // Start, then Stop.
+        compose.onNodeWithText("Start 1-minute drill").performClick()
+        assertSounding(chords.engine, "Start")
+        assertFalse(chords.state.value.failed)
+        assertTrue(chords.state.value.running)
+        compose.onNodeWithText("Stop").performClick()
+        assertSilent(chords.engine, "Stop")
+        assertFalse(chords.state.value.running)
+
+        // Start again, then Back: stopped before the screen has even animated away.
+        compose.onNodeWithText("Start 1-minute drill").performClick()
+        assertSounding(chords.engine, "Restart")
         systemBack()
-        compose.onNodeWithText("Metronome").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Back").assertExists()
-        systemBack()
+        assertSilent(chords.engine, "Back")
+        assertFalse(chords.state.value.running)
         compose.onNodeWithText("Chord changes").assertExists()
+
+        // ON_PAUSE (something comes in front of the app) stops it too.
+        compose.onNodeWithText("Chord changes").performScrollTo().performClick()
+        compose.onNodeWithText("Start 1-minute drill").performClick()
+        assertSounding(chords.engine, "Before pause")
+        scenario.moveToState(Lifecycle.State.STARTED)
+        assertSilent(chords.engine, "ON_PAUSE")
+        assertFalse(chords.state.value.running)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        assertFalse(metronome.state.value.playing)
+        assertEquals(null, chords.engine.sessionId)
     }
 
     @Test
-    fun leavingADrillStopsItsSound() {
-        val chords = vm<ChordChangesViewModel>()
+    fun strummingButtonsReallyStartAndStopTheSound() {
         val strumming = vm<StrummingViewModel>()
-        val metronome = vm<MetronomeViewModel>()
-
-        compose.onNodeWithText("Chord changes").performScrollTo().performClick()
-        compose.runOnIdle { chords.start() }
-        compose.runOnIdle { assertTrue(chords.state.value.running || chords.state.value.result != null || chords.state.value.failed) }
-        // Back: the drill stops, before the screen has even finished animating away.
-        systemBack()
-        compose.runOnIdle {
-            assertFalse(chords.state.value.running)
-            assertFalse(chords.engine.isRunning)
-        }
-
         compose.onNodeWithText("Strumming").performScrollTo().performClick()
-        compose.runOnIdle { strumming.listen() }
-        // Switching to the Tuner tab stops it too.
-        compose.onNodeWithText("Tuner").performClick()
-        compose.runOnIdle {
-            assertFalse(strumming.state.value.playing)
-            assertFalse(strumming.engine.isRunning)
-        }
 
-        // Back on the Practice tab, the Strumming screen is where it was, silent until asked.
+        // Listen, then Stop.
+        compose.onNodeWithText("Listen").performClick()
+        assertSounding(strumming.engine, "Listen")
+        assertEquals(StrumPlayMode.Listen, strumming.state.value.mode)
+        compose.onNodeWithText("Stop").performClick()
+        assertSilent(strumming.engine, "Stop")
+        assertFalse(strumming.state.value.playing)
+
+        // Play along, then the Tuner tab.
+        compose.onNodeWithText("Play along").performClick()
+        assertSounding(strumming.engine, "Play along")
+        assertEquals(StrumPlayMode.Practice, strumming.state.value.mode)
+        compose.onNodeWithText("Tuner").performClick()
+        assertSilent(strumming.engine, "Tuner tab")
+        assertFalse(strumming.state.value.playing)
+
+        // Back on the Practice tab the screen is where it was, silent until asked.
         compose.onNodeWithText("Practice").performClick()
         compose.onNodeWithText("Listen").assertExists()
-        compose.runOnIdle { assertFalse(strumming.state.value.playing) }
-        // And the app leaving the screen stops it too.
-        compose.runOnIdle { strumming.listen() }
+        assertFalse(strumming.state.value.playing)
+
+        // Listen, then Back.
+        compose.onNodeWithText("Listen").performClick()
+        assertSounding(strumming.engine, "Listen again")
+        systemBack()
+        assertSilent(strumming.engine, "Back")
+
+        // Play along, then the app goes to the background (ON_STOP).
+        compose.onNodeWithText("Strumming").performScrollTo().performClick()
+        compose.onNodeWithText("Play along").performClick()
+        assertSounding(strumming.engine, "Before ON_STOP")
         scenario.moveToState(Lifecycle.State.CREATED)
-        assertFalse(strumming.engine.isRunning)
+        assertSilent(strumming.engine, "ON_STOP")
+        assertFalse(strumming.state.value.playing)
+    }
+
+    @Test
+    fun aSongOpensItsOwnChordDrillOnTheMetronomeAndHandsOffToPlayAlong() {
+        val repertoire = vm<RepertoireViewModel>()
+        val metronome = vm<MetronomeViewModel>()
+        compose.waitUntil(10_000) { repertoire.state.value.loaded && repertoire.state.value.songs.any { it.chartId == "mine" } }
+        val song = repertoire.state.value.songs.single { it.chartId == "mine" }
+        val chart = assertNotNull(repertoire.state.value.charts["mine"]).let { repertoire.state.value.charts.getValue("mine") }
+        assertEquals("Mine", song.title)
+
+        // Open the song from the list: its sheet offers the song's chords.
+        compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText("Mine"))
+        compose.onAllNodesWithText("Mine").onFirst().performClick()
+        compose.onNodeWithText("Play Along Video").assertExists()
+        compose.onNode(hasText("Chords") and hasClickAction() and !hasText("Diagrams & drills")).performClick()
+
+        // The song-linked chord drill: titled with the song (also the selected song chip), at 70% of the song's
+        // tempo, on the metronome.
+        compose.onNode(hasText("Mine") and !hasClickAction()).assertExists()
+        compose.onNode(hasText("Mine") and isSelected()).assertExists()
+        compose.onNodeWithText("No capo · Key of G").assertExists()
+        compose.onNodeWithText("Progression").assertExists()
+        // ChordPracticeScreen polls the metronome with while(true) withFrameNanos, which never settles under
+        // Compose's auto-advancing test clock while the drill is playing.
+        compose.onNodeWithText("Start drill").performScrollTo()
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithText("Start drill").performClick()
+            compose.mainClock.advanceTimeByFrame()
+            compose.mainClock.advanceTimeByFrame()
+            val songBpm = song.bpm ?: chart.roundedBpm
+            assertTrue(metronome.state.value.playing)
+            assertTrue(metronome.engine.isRunning)
+            assertEquals((songBpm * 0.7f).roundToInt(), metronome.state.value.bpm)
+            assertEquals(metronome.state.value.bpm, metronome.engine.bpm)
+            assertEquals(TimeSignature.FourFour, metronome.state.value.signature)
+            // The metronome's BeatClock is ticking: a beat has reached the (real-time) speaker.
+            assertTrue("a metronome beat is heard", waitUntil { metronome.engine.playheadBeat() != null })
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithText("Stop drill").assertExists()
+
+            // Play song: the metronome stops and the play-along screen opens for this song.
+            compose.onNodeWithText("Play song").performClick()
+            compose.mainClock.advanceTimeByFrame()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.waitForIdle()
         assertFalse(metronome.state.value.playing)
+        assertFalse(metronome.engine.isRunning)
+        var started: Intent? = null
+        scenario.onActivity { started = shadowOf(it).nextStartedActivityForResult?.intent }
+        val intent = assertNotNull(started).let { started!! }
+        assertEquals(PlayAlongActivity::class.java.name, intent.component?.className)
+        assertEquals(song.id, intent.getStringExtra("song_id"))
+        assertEquals("mine", intent.getStringExtra("chart_id"))
+        assertEquals("Mine", intent.getStringExtra("title"))
     }
 
     @Test
     fun standaloneDrillsDoNotTouchSongsOrTheMetronome() {
         val metronome = vm<MetronomeViewModel>()
+        val repertoire = vm<RepertoireViewModel>()
+        val file = File(app.filesDir, "repertoire.json")
+        compose.waitUntil(10_000) { repertoire.state.value.loaded }
+        // compose.waitUntil keeps the main looper running while it waits, so the seeding save can finish.
+        compose.waitUntil(10_000) { file.exists() }
         compose.runOnIdle { metronome.setBpm(97) }
+        val before = file.readText()
+        // The tempo controls sit next to the Start/Play buttons: no scrolling needed.
         compose.onNodeWithText("Chord changes").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Faster").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Faster").performClick()
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Strumming").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Slower").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Slower").performClick()
         compose.runOnIdle {
             assertEquals(97, metronome.state.value.bpm)
             assertEquals(97, metronome.engine.bpm)
             assertEquals(61, vm<ChordChangesViewModel>().state.value.bpm)
             assertEquals(79, vm<StrummingViewModel>().state.value.bpm)
         }
-        val repertoire = File(app.filesDir, "repertoire.json")
-        val before = if (repertoire.exists()) repertoire.readText() else null
         compose.onNodeWithContentDescription("Back").performClick()
         compose.runOnIdle { }
-        assertEquals(before, if (repertoire.exists()) repertoire.readText() else null)
+        assertEquals(before, file.readText())
     }
 }

@@ -6,7 +6,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -24,7 +28,10 @@ import com.celestiallemon.tuner.practice.ChordDrillResult
 import com.celestiallemon.tuner.practice.PracticeEngine
 import com.celestiallemon.tuner.practice.PracticePlayhead
 import com.celestiallemon.tuner.practice.PracticeSampleRate
+import com.celestiallemon.tuner.practice.PracticeSummary
 import com.celestiallemon.tuner.practice.StepMark
+import com.celestiallemon.tuner.practice.StepScript
+import com.celestiallemon.tuner.practice.moveChord
 import com.celestiallemon.tuner.ui.ChordChangesActions
 import com.celestiallemon.tuner.ui.ChordChangesScreen
 import com.celestiallemon.tuner.ui.FretwiseTheme
@@ -72,6 +79,146 @@ class ChordChangesTest {
     }
 
     private fun viewModel(sinks: FakeSinks = FakeSinks()) = make { ChordChangesViewModel(app, PracticeEngine(PracticeSampleRate, sinks)) }
+
+    /** Records each start's callbacks and plays nothing, so a test can fire them whenever it likes. */
+    private class CapturingEngine : PracticeEngine(PracticeSampleRate, FakeSinks()) {
+        val finishes = mutableListOf<(PracticeSummary) -> Unit>()
+        val failures = mutableListOf<() -> Unit>()
+        private var id = 0L
+        override fun start(script: StepScript, bpm: Int, onFinished: (PracticeSummary) -> Unit, onFailure: () -> Unit): Long {
+            finishes += onFinished
+            failures += onFailure
+            return ++id
+        }
+        override fun stop() {}
+        override fun playhead(): PracticePlayhead? = null
+    }
+
+    // ---- Review regressions ----------------------------------------------------------------------------------
+
+    @Test
+    fun aStoppedOrReplacedDrillCanNeverReportIntoTheNewOne() {
+        val engine = CapturingEngine()
+        val vm = make { ChordChangesViewModel(app, engine) }
+        vm.start()
+        vm.stop()
+        vm.start()
+        assertEquals(2, engine.finishes.size)
+        // The first drill's late "finished" and "failed" are ignored: the second is still running.
+        engine.finishes[0](PracticeSummary(12, 60, 60, 60, 60))
+        engine.failures[0]()
+        assertTrue(vm.state.value.running)
+        assertNull(vm.state.value.result)
+        assertFalse(vm.state.value.failed)
+        // The current one reports normally.
+        engine.finishes[1](PracticeSummary(60, 60, 60, 60, 60))
+        assertFalse(vm.state.value.running)
+        assertEquals(60L, vm.state.value.result?.changes)
+        // Once finished, a duplicate report changes nothing.
+        engine.failures[1]()
+        assertFalse(vm.state.value.failed)
+    }
+
+    @Test
+    fun aMixedTempoMinuteIsLabelledAsSuch() {
+        val engine = CapturingEngine()
+        val vm = make { ChordChangesViewModel(app, engine) }
+        vm.setBpm(60)
+        vm.start()
+        engine.finishes.single()(PracticeSummary(66, 60, 58, 72, 70))
+        val r = vm.state.value.result!!
+        assertEquals(ChordDrillResult(66, 70, listOf("C", "G"), minBpm = 58, maxBpm = 72), r)
+        assertFalse(r.steadyTempo)
+        assertEquals("at 58–72 BPM, ending at 70", r.tempoLabel)
+        assertEquals("at 60 BPM", ChordDrillResult(60, 60, listOf("C", "G")).tempoLabel)
+    }
+
+    @Test
+    fun theLoopCanBeReorderedAndTheOrderIsKept() {
+        val vm = viewModel()
+        vm.setChords(listOf("C", "G", "D", "Em"))
+        vm.move("D", -1)
+        assertEquals(listOf("C", "D", "G", "Em"), vm.state.value.chords)
+        vm.move("C", -1) // already first
+        vm.move("Em", 1) // already last
+        assertEquals(listOf("C", "D", "G", "Em"), vm.state.value.chords)
+        vm.move("C", 1)
+        assertEquals(listOf("D", "C", "G", "Em"), vm.state.value.chords)
+        assertEquals(listOf("D", "C", "G", "Em"), viewModel().state.value.chords)
+    }
+
+    @Test
+    fun tappingAChordInTheLoopOffersMoveAndRemove() {
+        val state = mutableStateOf(ChordChangesUiState(chords = listOf("C", "G", "D"), bpm = 60))
+        val moves = mutableListOf<Pair<String, Int>>()
+        compose.setContent {
+            FretwiseTheme {
+                ChordChangesScreen(
+                    state = state.value,
+                    playhead = { null },
+                    actions = ChordChangesActions(
+                        toggle = { c -> state.value = state.value.copy(chords = state.value.chords - c) },
+                        move = { c, d -> moves += c to d; state.value = state.value.copy(chords = moveChord(state.value.chords, c, d)) },
+                    ),
+                    onBack = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Tap a chord in your loop to move it or take it out; tap chords below to add them.").assertExists()
+        compose.onNodeWithContentDescription("Move G later").assertDoesNotExist()
+        // The loop row comes before the chord grid, so its "G" is the first one.
+        compose.onAllNodesWithText("G").onFirst().performClick()
+        compose.onNodeWithContentDescription("Move G later").performClick()
+        assertEquals(listOf("G" to 1), moves)
+        assertEquals(listOf("C", "D", "G"), state.value.chords)
+        // G is now last: it can't go later, but can go earlier.
+        compose.onNodeWithContentDescription("Move G later").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Move G earlier").assertIsEnabled().performClick()
+        assertEquals(listOf("C", "G", "D"), state.value.chords)
+        compose.onNodeWithContentDescription("Remove G").performClick()
+        assertEquals(listOf("C", "D"), state.value.chords)
+        compose.onNodeWithContentDescription("Remove G").assertDoesNotExist()
+    }
+
+    @Test
+    fun theLastBeatSaysFinishInsteadOfANextChord() {
+        val sr = PracticeSampleRate
+        val head = mutableStateOf((62.5 * sr).toLong())
+        val playhead = {
+            val step = head.value / sr
+            PracticePlayhead(head.value, StepMark(step, step * sr, sr.toLong(), 60), 4L * sr, 64L * sr, sr)
+        }
+        val state = ChordChangesUiState(chords = listOf("C", "G"), drillChords = listOf("C", "G"), bpm = 60, running = true)
+        compose.setContent {
+            CompositionLocalProvider(LocalStillFrames provides true) {
+                FretwiseTheme { ChordChangesScreen(state, playhead, ChordChangesActions(), onBack = {}) }
+            }
+        }
+        // 62.5 s: practice beat 58 (C), with one more beat (G) to go after this one.
+        compose.onNodeWithContentDescription("Last beat, then finish").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Next chord G").assertExists()
+        // 63.5 s: the final beat.
+        compose.runOnIdle { head.value = (63.5 * sr).toLong() }
+        compose.onNodeWithContentDescription("Last beat, then finish").assertExists()
+        compose.onNodeWithText("Finish").assertExists()
+        compose.onAllNodesWithContentDescription("Next chord", substring = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun aMixedTempoSummarySaysSo() {
+        compose.setContent {
+            FretwiseTheme {
+                ChordChangesScreen(
+                    ChordChangesUiState(chords = listOf("C", "G"), bpm = 70, result = ChordDrillResult(66, 70, listOf("C", "G"), 58, 72)),
+                    playhead = { null },
+                    actions = ChordChangesActions(),
+                    onBack = {},
+                )
+            }
+        }
+        compose.onNodeWithText("chord changes in 1:00 at 58–72 BPM, ending at 70").assertExists()
+        compose.onNodeWithText("The tempo changed during the minute.").assertExists()
+    }
 
     @Test
     fun startsWithTwoChordsAndRemembersTheChoiceInItsOwnPreferences() {

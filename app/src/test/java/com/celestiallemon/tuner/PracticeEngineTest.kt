@@ -245,7 +245,7 @@ class PracticeEngineTest {
         val changes = AtomicLong(-1)
         val calls = AtomicInteger()
         engine.start(ChordChangeScript(2, sounds, sr), 200, onFinished = {
-            changes.set(it)
+            changes.set(it.activeSteps)
             calls.incrementAndGet()
             done.countDown()
         })

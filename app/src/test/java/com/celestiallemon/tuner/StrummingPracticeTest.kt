@@ -35,7 +35,12 @@ import com.celestiallemon.tuner.ui.FretwiseTheme
 import com.celestiallemon.tuner.ui.LocalStillFrames
 import com.celestiallemon.tuner.ui.StrummingActions
 import com.celestiallemon.tuner.ui.StrummingScreen
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -52,6 +57,8 @@ import org.robolectric.shadows.ShadowLooper
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -69,20 +76,37 @@ class StrummingPracticeTest {
         app.getSharedPreferences(StrummingViewModel.PrefsName, Context.MODE_PRIVATE).edit().clear().commit()
     }
 
-    @After
-    fun clearViewModels() = stores.forEach { it.clear() }
+    private val inboxes = HashMap<StrummingViewModel, MutableList<StrummingViewModel.Message>>()
+    private val collectors = mutableListOf<Job>()
 
-    private fun viewModel(sinks: FakeSinks = FakeSinks { FakeSink(writeDelayMs = 5) }): StrummingViewModel {
+    @After
+    fun clearViewModels() {
+        collectors.forEach { it.cancel() }
+        stores.forEach { it.clear() }
+    }
+
+    private fun viewModel(
+        sinks: FakeSinks = FakeSinks { FakeSink(writeDelayMs = 5) },
+        io: CoroutineDispatcher = Dispatchers.Unconfined,
+        engine: PracticeEngine = PracticeEngine(PracticeSampleRate, sinks),
+    ): StrummingViewModel {
         val store = ViewModelStore().also { stores += it }
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <V : ViewModel> create(modelClass: Class<V>): V =
-                StrummingViewModel(app, PracticeEngine(PracticeSampleRate, sinks), io = Dispatchers.Unconfined) as V
+                StrummingViewModel(app, engine, io = io) as V
         }
         val vm = ViewModelProvider(store, factory)[StrummingViewModel::class.java]
+        // Collect every message (snackbar) the view model sends, as it is sent.
+        val inbox = mutableListOf<StrummingViewModel.Message>()
+        inboxes[vm] = inbox
+        collectors += CoroutineScope(Dispatchers.Unconfined).launch { vm.messages.collect { synchronized(inbox) { inbox += it } } }
         idle()
         return vm
     }
+
+    private val StrummingViewModel.inbox: List<StrummingViewModel.Message>
+        get() = inboxes.getValue(this).let { synchronized(it) { it.toList() } }
 
     private fun idle() = ShadowLooper.idleMainLooper()
 
@@ -233,9 +257,221 @@ class StrummingPracticeTest {
         assertEquals(listOf(id), StrumPatternStore(file).load().patterns.map { it.id })
         assertNull(vm.state.value.editingSaved)
         assertEquals(copy.strokes, vm.state.value.editor.strokes)
-        vm.undoDelete()
+        val deleted = vm.inbox.last()
+        assertEquals("Deleted ${copy.name}", deleted.text)
+        deleted.undo!!()
         vm.flush()
         assertEquals(2, StrumPatternStore(file).load().patterns.size)
+        // The editor still held the deleted pattern, so it is that saved pattern again.
+        assertEquals(copy.id, vm.state.value.editingSaved?.id)
+    }
+
+    // ---- Review regressions: saving safely ---------------------------------------------------------------------
+
+    @Test
+    fun saveTappedWhileTheLibraryIsLoadingWaitsAndKeepsEveryPattern() {
+        val existing = grid("old", "Campfire", "D-D-D-D-", at = 5)
+        StrumPatternStore(file).save(listOf(existing))
+        // A slow disk: the load can't run until the gate opens.
+        val gate = CountDownLatch(1)
+        val executor = Executors.newSingleThreadExecutor()
+        executor.execute { gate.await() }
+        try {
+            val vm = viewModel(io = executor.asCoroutineDispatcher())
+            assertFalse(vm.state.value.loaded)
+            assertFalse("no saving before the library is read", vm.state.value.canSave)
+            vm.cycle(1)
+            vm.save("Mine")
+            idle()
+            assertTrue(vm.state.value.saved.isEmpty())
+            gate.countDown()
+            assertTrue(waitUntil { idle(); vm.state.value.saved.size == 2 })
+            vm.flush()
+            val onDisk = StrumPatternStore(file).load().patterns
+            assertEquals(setOf("Campfire", "Mine"), onDisk.map { it.name }.toSet())
+            assertEquals(existing, onDisk.single { it.id == "old" })
+            assertEquals("Mine", vm.state.value.editingSaved?.name)
+            assertTrue(vm.inbox.any { it.text == "Saved as Mine" })
+        } finally {
+            gate.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun aFailedWriteLeavesTheEditorUnsavedAndRetryable() {
+        val vm = viewModel()
+        vm.cycle(1)
+        // The temp file can't be created: every write fails.
+        val blocker = File(app.filesDir, StrumPatternStore.FileName + ".tmp").apply { mkdirs() }
+        File(blocker, "x").writeText("x")
+        vm.save("Mine")
+        vm.flush()
+        val s = vm.state.value
+        assertTrue(s.saved.isEmpty())
+        assertNull(s.editingSaved)
+        assertTrue("still unsaved", s.unsaved)
+        assertTrue("Save is still offered", s.canSave)
+        assertNull(s.editor.id)
+        assertNull(app.getSharedPreferences(StrummingViewModel.PrefsName, Context.MODE_PRIVATE).getString("open", null))
+        assertTrue(vm.inbox.last().text.startsWith("Couldn't save"))
+        assertFalse(file.exists())
+        // Fix the disk and try again: it saves.
+        blocker.deleteRecursively()
+        vm.save("Mine")
+        vm.flush()
+        assertEquals("Mine", vm.state.value.editingSaved?.name)
+        assertFalse(vm.state.value.canSave)
+        assertEquals(listOf("Mine"), StrumPatternStore(file).load().patterns.map { it.name })
+    }
+
+    @Test
+    fun aFailedDeleteKeepsThePattern() {
+        val vm = viewModel()
+        vm.save("Keep")
+        vm.flush()
+        val kept = vm.state.value.saved.single()
+        val blocker = File(app.filesDir, StrumPatternStore.FileName + ".tmp").apply { mkdirs() }
+        File(blocker, "x").writeText("x")
+        vm.delete(kept)
+        vm.flush()
+        assertEquals(listOf(kept), vm.state.value.saved)
+        assertEquals(kept.id, vm.state.value.editingSaved?.id)
+        assertTrue(vm.inbox.last().text.startsWith("Couldn't delete"))
+        assertNull(vm.inbox.last().undo)
+    }
+
+    @Test
+    fun aNewerFileThatCantBeBackedUpIsNeverOverwritten() {
+        val text = """{"version":7,"patterns":[{"id":"ok","name":"Good","beats":4,"subdivision":"Eighth","strokes":"D-DU-UDU"}]}"""
+        file.writeText(text)
+        // Something already sits where the backup would go, and can't be replaced.
+        File(app.filesDir, "strum_patterns.v7.bak.json").apply { mkdirs() }.resolve("x").writeText("x")
+        val store = StrumPatternStore(file)
+        val loaded = store.load()
+        assertTrue(loaded.saveBlocked)
+        assertTrue(loaded.backupFailed)
+        assertEquals(1, loaded.patterns.size)
+        assertTrue(runCatching { store.save(emptyList()) }.isFailure)
+        assertEquals(text, file.readText())
+
+        val vm = viewModel()
+        assertTrue(vm.state.value.saveBlocked)
+        assertFalse(vm.state.value.canSave)
+        vm.save("Over it")
+        vm.flush()
+        assertEquals(text, file.readText())
+        assertTrue(vm.inbox.any { it.text.contains("newer Fretwise") })
+    }
+
+    // ---- Review regressions: drafts and Undo --------------------------------------------------------------------
+
+    @Test
+    fun replacingAnUnsavedDraftCanBeUndone() {
+        val vm = viewModel()
+        assertFalse(vm.state.value.dirty)
+        // Opening something over an untouched editor says nothing.
+        vm.open(StarterPatterns[1])
+        assertTrue(vm.inbox.isEmpty())
+        vm.newPattern()
+        vm.cycle(1)
+        vm.rename("Draft")
+        val draft = vm.state.value.editor
+        assertTrue(vm.state.value.dirty)
+        vm.open(StarterPatterns[2])
+        assertEquals(StarterPatterns[2], vm.state.value.editor)
+        val note = vm.inbox.last()
+        assertEquals("Discarded unsaved changes to Draft", note.text)
+        note.undo!!()
+        assertEquals(draft, vm.state.value.editor)
+        assertNull(vm.state.value.source)
+
+        // New over an edited saved pattern: Undo brings back the edits, still linked to the saved pattern.
+        vm.save()
+        vm.flush()
+        val saved = vm.state.value.editingSaved!!
+        vm.cycle(3)
+        val edited = vm.state.value.editor
+        vm.newPattern()
+        assertEquals(newStrumGrid(), vm.state.value.editor)
+        vm.inbox.last().undo!!()
+        assertEquals(edited, vm.state.value.editor)
+        assertEquals(saved.id, vm.state.value.editingSaved?.id)
+        assertTrue(vm.state.value.unsaved)
+    }
+
+    @Test
+    fun eachDeleteUndoRestoresTheExactPatternItAnnounced() {
+        val vm = viewModel()
+        vm.save("A")
+        vm.flush()
+        vm.newPattern()
+        vm.alternate()
+        vm.save("B")
+        vm.flush()
+        val (b, a) = vm.state.value.saved
+        assertEquals(listOf("B", "A"), listOf(b.name, a.name))
+        // Two deletes in a row, each with its own snackbar.
+        vm.delete(a)
+        vm.delete(b)
+        vm.flush()
+        assertTrue(vm.state.value.saved.isEmpty())
+        val undoA = vm.inbox.single { it.text == "Deleted A" }
+        val undoB = vm.inbox.single { it.text == "Deleted B" }
+        // The first snackbar's Undo brings back A, not the most recent delete.
+        undoA.undo!!()
+        vm.flush()
+        assertEquals(listOf(a.id), vm.state.value.saved.map { it.id })
+        assertEquals(listOf(a), StrumPatternStore(file).load().patterns)
+        undoB.undo!!()
+        vm.flush()
+        assertEquals(setOf(a.id, b.id), vm.state.value.saved.map { it.id }.toSet())
+        // Undoing twice does nothing more.
+        undoA.undo()
+        vm.flush()
+        assertEquals(2, vm.state.value.saved.size)
+    }
+
+    // ---- Review regressions: stale callbacks ---------------------------------------------------------------------
+
+    /** Records what each start asked for, and plays nothing. */
+    private class CapturingEngine : PracticeEngine(PracticeSampleRate, FakeSinks()) {
+        val failures = mutableListOf<() -> Unit>()
+        val finishes = mutableListOf<(com.celestiallemon.tuner.practice.PracticeSummary) -> Unit>()
+        private var id = 0L
+        override fun start(
+            script: com.celestiallemon.tuner.practice.StepScript,
+            bpm: Int,
+            onFinished: (com.celestiallemon.tuner.practice.PracticeSummary) -> Unit,
+            onFailure: () -> Unit,
+        ): Long {
+            finishes += onFinished
+            failures += onFailure
+            return ++id
+        }
+        override fun stop() {}
+        override fun playhead(): PracticePlayhead? = null
+    }
+
+    @Test
+    fun aStaleStreamsFailureCannotStopTheNewOne() {
+        val engine = CapturingEngine()
+        val vm = viewModel(engine = engine)
+        vm.listen()
+        vm.practice() // restarts: the Listen stream is gone
+        assertEquals(2, engine.failures.size)
+        engine.failures[0]()
+        assertEquals(StrumPlayMode.Practice, vm.state.value.mode)
+        assertTrue(vm.inbox.isEmpty())
+        // The current stream's failure does stop it, and says so.
+        engine.failures[1]()
+        assertEquals(StrumPlayMode.Stopped, vm.state.value.mode)
+        assertEquals("Couldn't play sound on this device right now.", vm.inbox.single().text)
+        // And after Stop, even the latest stream can't report.
+        vm.listen()
+        vm.stop()
+        engine.failures[2]()
+        assertEquals(1, vm.inbox.size)
     }
 
     @Test
@@ -385,5 +621,27 @@ class StrummingPracticeTest {
         compose.onNodeWithText("BPM · playing 60").assertExists()
         compose.onNodeWithText("Stop").performClick()
         assertEquals(1, stops)
+    }
+
+    @Test
+    fun activeTileShowsQueuedStrokeEvenAfterLiveEdit() {
+        val sr = PracticeSampleRate
+        // Editor already shows Up on slot 1 ("&"), while the queued mark currently sounding is Down.
+        val edited = StrumGrid(null, "", 4, Subdivision.Eighth, parseStrokes("DUDDDDDD")!!)
+        val playhead = { PracticePlayhead(24_010L, StepMark(1L, 24_000L, 24_000L, 120, tag = StrumDir.Down), 0L, null, sr) }
+        compose.setContent {
+            CompositionLocalProvider(LocalStillFrames provides true) {
+                FretwiseTheme {
+                    StrummingScreen(
+                        state = StrummingUiState(loaded = true, editor = edited, mode = StrumPlayMode.Listen, playingCountIn = 0, bpm = 120),
+                        playhead = playhead,
+                        actions = StrummingActions(),
+                        onBack = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Slot 2, &: down").assertExists()
+        compose.onNodeWithContentDescription("Slot 2, &: up").assertDoesNotExist()
     }
 }

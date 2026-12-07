@@ -176,8 +176,9 @@ class StrumScript(
             StrumDir.Up -> if (strumGain > 0f) voices += sounds.upStroke to strumGain
             StrumDir.Rest -> Unit
         }
-        // A new stroke re-hits the strings and a rest mutes them, so the rest is heard as silence.
-        return StepCue(voices, choke = stroke == StrumDir.Rest || strumGain > 0f)
+        // A new stroke re-hits the strings and a rest mutes them, so the rest is heard as silence. The stroke rides
+        // on the step's mark, so the screen can show what was actually queued even if the slot is edited after.
+        return StepCue(voices, choke = stroke == StrumDir.Rest || strumGain > 0f, tag = stroke)
     }
 
     companion object {
@@ -208,6 +209,8 @@ data class StrumFrame(
     /** Bars completed, counting the current one from 1. */
     val bar: Long,
     val audibleBpm: Int?,
+    /** The stroke that was queued for [slot] and is sounding now (it may differ from the editor right after an edit). */
+    val stroke: StrumDir? = null,
 )
 
 fun strumFrame(playhead: PracticePlayhead?, grid: StrumGrid, countInSteps: Int): StrumFrame {
@@ -216,6 +219,6 @@ fun strumFrame(playhead: PracticePlayhead?, grid: StrumGrid, countInSteps: Int):
     return if (slot == null) {
         StrumFrame(null, (mark.step / grid.stepsPerBeat + 1).toInt(), 0, mark.bpm)
     } else {
-        StrumFrame(slot, 0, (mark.step - countInSteps) / grid.stepCount + 1, mark.bpm)
+        StrumFrame(slot, 0, (mark.step - countInSteps) / grid.stepCount + 1, mark.bpm, mark.tag as? StrumDir)
     }
 }

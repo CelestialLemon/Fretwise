@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -61,31 +60,28 @@ fun PracticeHeader(title: String, subtitle: String?, onBack: () -> Unit, actions
 }
 
 /**
- * A tempo control sized for a hand that's also holding a guitar: big − / + buttons (hold to repeat) around the
- * number, and a row of one-tap presets.
+ * The compact tempo control pinned just above a drill's Start/Play buttons: − / + (hold to repeat) around the number,
+ * and a row of one-tap presets, so the tempo is always within reach without scrolling.
  */
 @Composable
-fun BpmControl(
+fun TempoBar(
     bpm: Int,
     onBpm: (Int) -> Unit,
+    caption: String,
     modifier: Modifier = Modifier,
     presets: List<Int> = listOf(40, 60, 80, 100, 120),
-    caption: String = "BPM",
 ) {
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-            HoldRepeatButton(Icons.Rounded.Remove, "Slower", enabled = bpm > MinBpm) { onBpm(bpm - 1) }
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(120.dp)) {
-                Text("$bpm", style = MaterialTheme.typography.displayMedium, maxLines = 1)
-                Text(caption, style = MaterialTheme.typography.labelSmall, color = Palette.Muted, maxLines = 1)
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            HoldRepeatButton(Icons.Rounded.Remove, "Slower", enabled = bpm > MinBpm, size = 52.dp) { onBpm(bpm - 1) }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("$bpm", style = MaterialTheme.typography.headlineLarge, maxLines = 1)
+                Text(caption, style = MaterialTheme.typography.labelSmall, color = Palette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            HoldRepeatButton(Icons.Rounded.Add, "Faster", enabled = bpm < MaxBpm) { onBpm(bpm + 1) }
+            HoldRepeatButton(Icons.Rounded.Add, "Faster", enabled = bpm < MaxBpm, size = 52.dp) { onBpm(bpm + 1) }
         }
         if (presets.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (p in presets) {
                     val selected = p == bpm
                     Box(
@@ -97,11 +93,7 @@ fun BpmControl(
                             .clickable(role = Role.Button, onClickLabel = "Set $p BPM") { onBpm(p) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            "$p",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) Palette.Background else Palette.Muted,
-                        )
+                        Text("$p", style = MaterialTheme.typography.labelLarge, color = if (selected) Palette.Background else Palette.Muted)
                     }
                 }
             }
