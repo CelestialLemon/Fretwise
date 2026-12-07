@@ -28,10 +28,12 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -51,6 +53,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.ImportExport
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -122,6 +126,10 @@ class RepertoireActions(
     val cancelImport: () -> Unit = {},
     val openMetronome: (Song?) -> Unit = {},
     val openChords: (Song?) -> Unit = {},
+    /** Standalone 1-minute chord changes (not tied to a song). */
+    val openChordChanges: () -> Unit = {},
+    /** Standalone strumming patterns and play-along. */
+    val openStrumming: () -> Unit = {},
     val openPlayAlong: (Song) -> Unit = {},
     val setVideoFolder: (android.net.Uri) -> Unit = {},
     val importBundled: () -> Unit = {},
@@ -221,6 +229,8 @@ fun RepertoireScreen(
                         metronomePlaying = metronomePlaying,
                         onChords = { actions.openChords(null) },
                         onMetronome = { actions.openMetronome(null) },
+                        onChordChanges = actions.openChordChanges,
+                        onStrumming = actions.openStrumming,
                         modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
@@ -251,7 +261,7 @@ fun RepertoireScreen(
                         onOpen = { detailId = it },
                         onToggle = actions.toggleDone,
                         onSwap = { swapLevel = it },
-                        modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
             }
@@ -266,7 +276,9 @@ fun RepertoireScreen(
                         actions.openChords(nextUp)
                     },
                     onMetronome = { actions.openMetronome(null) },
-                    modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 6.dp),
+                    onChordChanges = actions.openChordChanges,
+                    onStrumming = actions.openStrumming,
+                    modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
             for (level in Level.entries) {
@@ -389,25 +401,47 @@ private fun PracticeToolsRow(
     metronomePlaying: Boolean,
     onChords: () -> Unit,
     onMetronome: () -> Unit,
+    onChordChanges: () -> Unit,
+    onStrumming: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        PracticeToolCard(
-            icon = Icons.Rounded.GridView,
-            title = "Chords",
-            subtitle = "Diagrams & drills",
-            badge = null,
-            onClick = onChords,
-            modifier = Modifier.weight(1f),
-        )
-        PracticeToolCard(
-            icon = Icons.Rounded.Metronome,
-            title = "Metronome",
-            subtitle = "$metronomeBpm BPM · $metronomeSignature",
-            badge = if (metronomePlaying) ({ PlayingDot() }) else null,
-            onClick = onMetronome,
-            modifier = Modifier.weight(1f),
-        )
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PracticeToolCard(
+                icon = Icons.Rounded.GridView,
+                title = "Chords",
+                subtitle = "Diagrams & drills",
+                badge = null,
+                onClick = onChords,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            PracticeToolCard(
+                icon = Icons.Rounded.Metronome,
+                title = "Metronome",
+                subtitle = "$metronomeBpm BPM · $metronomeSignature",
+                badge = if (metronomePlaying) ({ PlayingDot() }) else null,
+                onClick = onMetronome,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PracticeToolCard(
+                icon = Icons.Rounded.Timer,
+                title = "Chord changes",
+                subtitle = "1-minute drill",
+                badge = null,
+                onClick = onChordChanges,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            PracticeToolCard(
+                icon = Icons.Rounded.ImportExport,
+                title = "Strumming",
+                subtitle = "Patterns & play-along",
+                badge = null,
+                onClick = onStrumming,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
     }
 }
 
@@ -428,36 +462,31 @@ private fun PracticeToolCard(
         color = MaterialTheme.colorScheme.surfaceContainer,
         interactionSource = interaction,
     ) {
-        Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (badge != null) {
-                        Spacer(Modifier.width(6.dp))
-                        badge()
-                    }
+        // Icon above the text keeps the full card width for labels so all 4 quick-tool cards stay legible on narrow
+        // screens and large fonts without pushing the repertoire header down into the FAB.
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                 }
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Spacer(Modifier.weight(1f))
+                if (badge != null) badge()
             }
+            Spacer(Modifier.height(5.dp))
+            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -540,7 +569,7 @@ private fun TodayCard(
     val done = state.doneToday
     val allDone = done == slots.size
     Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.padding(top = 20.dp, bottom = 10.dp)) {
+        Column(Modifier.padding(top = 16.dp, bottom = 8.dp)) {
             Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Overline("Today · ${state.today.format(dayFormat)}")
@@ -558,7 +587,7 @@ private fun TodayCard(
                 }
                 ProgressRing(done, slots.size)
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             for ((level, song) in slots) {
                 TodaySlot(
                     level = level,
@@ -618,7 +647,7 @@ private fun TodaySlot(
         Modifier
             .fillMaxWidth()
             .clickable(onClick = onOpen)
-            .padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 20.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         LevelBadge(level, Modifier.width(76.dp))
@@ -695,46 +724,47 @@ private fun DoneCheck(done: Boolean, level: Level, onToggle: () -> Unit) {
 private fun LevelHeader(level: Level, count: Int, expanded: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
     val rotation by animateFloatAsState(if (expanded) 0f else -90f, Motion.spatial(), label = "chevron")
     val over = level.softCap?.let { count - it }?.takeIf { it > 0 }
-    Row(
+    Column(
         modifier
             .fillMaxWidth()
-            .padding(top = 12.dp)
+            .padding(top = 8.dp)
             .clickable(onClickLabel = if (expanded) "Collapse ${level.label}" else "Expand ${level.label}", onClick = onToggle)
-            .padding(start = 24.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(start = 24.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
     ) {
-        Box(Modifier.size(10.dp).clip(CircleShape).background(level.color))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(level.label, style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (count == 1) "1 song" else "$count songs",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 3.dp),
-                )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(level.color))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(level.label, style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (count == 1) "1 song" else "$count songs",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
+                }
+                Text(level.blurb, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(level.blurb, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(
+                Icons.Rounded.ExpandMore,
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp).rotate(rotation),
+            )
         }
         AnimatedVisibility(over != null, enter = scaleIn(Motion.pop()) + fadeIn(), exit = scaleOut() + fadeOut()) {
-            CapWarning(over ?: 0, level.softCap ?: 0)
+            CapWarning(over ?: 0, level.softCap ?: 0, modifier = Modifier.padding(start = 22.dp, top = 6.dp))
         }
-        Icon(
-            Icons.Rounded.ExpandMore,
-            null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 8.dp).rotate(rotation),
-        )
     }
 }
 
 /** Soft-cap warning: a level holds more songs than you can keep moving forward. Never blocks anything. */
 @Composable
-private fun CapWarning(over: Int, cap: Int) {
+private fun CapWarning(over: Int, cap: Int, modifier: Modifier = Modifier) {
     Row(
-        Modifier
+        modifier
             .clip(CircleShape)
             .background(Palette.Amber.copy(alpha = 0.14f))
             .padding(start = 8.dp, end = 10.dp, top = 4.dp, bottom = 4.dp)

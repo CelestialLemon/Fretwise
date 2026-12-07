@@ -22,6 +22,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,9 +36,15 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.celestiallemon.tuner.metronome.MetronomeViewModel
+import com.celestiallemon.tuner.practice.ChordChangesViewModel
+import com.celestiallemon.tuner.practice.StrummingViewModel
 import com.celestiallemon.tuner.repertoire.RepertoireViewModel
 import com.celestiallemon.tuner.repertoire.Song
 import com.celestiallemon.tuner.ui.AppShell
+import com.celestiallemon.tuner.ui.ChordChangesActions
+import com.celestiallemon.tuner.ui.ChordChangesScreen
+import com.celestiallemon.tuner.ui.StrummingActions
+import com.celestiallemon.tuner.ui.StrummingScreen
 import com.celestiallemon.tuner.ui.ChordPracticeScreen
 import com.celestiallemon.tuner.ui.FretwiseTheme
 import com.celestiallemon.tuner.ui.MetronomeScreen
@@ -52,12 +59,22 @@ private sealed interface PracticeRoute {
     data object Home : PracticeRoute
     data class Chords(val songId: String?) : PracticeRoute
     data object Metronome : PracticeRoute
+    data object ChordChanges : PracticeRoute
+    data object Strumming : PracticeRoute
 }
 
 class MainActivity : ComponentActivity() {
     private val tuner: TunerViewModel by viewModels()
     private val metronome: MetronomeViewModel by viewModels()
     private val repertoire: RepertoireViewModel by viewModels()
+    private val chordChanges: ChordChangesViewModel by viewModels()
+    private val strumming: StrummingViewModel by viewModels()
+
+    /** Stops every standalone drill (they each have their own audio stream). */
+    private fun stopStandaloneDrills() {
+        chordChanges.stop()
+        strumming.stop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -69,10 +86,16 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("app", Context.MODE_PRIVATE)
         val rawTab = intent.getStringExtra("tab") ?: prefs.getString("tab", null)
         val startTab = when {
-            rawTab.equals("Practice", true) || rawTab.equals("Repertoire", true) || rawTab.equals("Metronome", true) -> Tab.Practice
+            rawTab.equals("Practice", true) || rawTab.equals("Repertoire", true) || rawTab.equals("Metronome", true) ||
+                rawTab.equals("ChordChanges", true) || rawTab.equals("Strumming", true) -> Tab.Practice
             else -> Tab.Tuner
         }
-        val initialRoute: PracticeRoute = if (rawTab.equals("Metronome", true)) PracticeRoute.Metronome else PracticeRoute.Home
+        val initialRoute: PracticeRoute = when {
+            rawTab.equals("Metronome", true) -> PracticeRoute.Metronome
+            rawTab.equals("ChordChanges", true) -> PracticeRoute.ChordChanges
+            rawTab.equals("Strumming", true) -> PracticeRoute.Strumming
+            else -> PracticeRoute.Home
+        }
 
         setContent {
             FretwiseTheme {
@@ -80,6 +103,8 @@ class MainActivity : ComponentActivity() {
                 var practiceRoute by remember { mutableStateOf(initialRoute) }
                 val metronomeState by metronome.state.collectAsStateWithLifecycle()
                 val repertoireState by repertoire.state.collectAsStateWithLifecycle()
+                val chordChangesState by chordChanges.state.collectAsStateWithLifecycle()
+                val strummingState by strumming.state.collectAsStateWithLifecycle()
 
                 val playAlongLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.StartActivityForResult(),
@@ -109,6 +134,7 @@ class MainActivity : ComponentActivity() {
 
                 fun launchPlayAlong(song: Song) {
                     metronome.stop()
+                    stopStandaloneDrills()
                     val practiced = song.practicedOn(repertoireState.today)
                     playAlongLauncher.launch(
                         PlayAlongActivity.createIntent(this@MainActivity, song, practiced, repertoireState.today.toString()),
@@ -121,7 +147,20 @@ class MainActivity : ComponentActivity() {
                     if (tab == Tab.Tuner) metronome.stop()
                     prefs.edit { putString("tab", tab.name) }
                 }
-                LifecycleEventEffect(Lifecycle.Event.ON_STOP) { metronome.stop() }
+                LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+                    metronome.stop()
+                    stopStandaloneDrills()
+                }
+                // The drills also stop as soon as the screen loses the foreground (a dialog or translucent activity
+                // on top, multi-window focus moving away), not only once it is hidden.
+                LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { stopStandaloneDrills() }
+                // A standalone drill only plays while its own screen is showing: leaving it (back, another route,
+                // the Tuner tab) stops it straight away, without waiting for the exit animation.
+                LaunchedEffect(tab, practiceRoute) {
+                    val onPractice = tab == Tab.Practice
+                    if (!onPractice || practiceRoute != PracticeRoute.ChordChanges) chordChanges.stop()
+                    if (!onPractice || practiceRoute != PracticeRoute.Strumming) strumming.stop()
+                }
                 LifecycleResumeEffect(Unit) {
                     repertoire.refreshDay()
                     onPauseOrDispose { }
@@ -140,7 +179,7 @@ class MainActivity : ComponentActivity() {
                             tab = next
                         }
                     },
-                    metronomePlaying = metronomeState.playing,
+                    metronomePlaying = metronomeState.playing || chordChangesState.running || strummingState.playing,
                     songsLeftToday = repertoireState.todaySongs.size - repertoireState.doneToday,
                 ) { shown ->
                     when (shown) {
@@ -182,6 +221,14 @@ class MainActivity : ComponentActivity() {
                                             metronome.stop()
                                             practiceRoute = PracticeRoute.Chords(song?.id)
                                         },
+                                        openChordChanges = {
+                                            metronome.stop()
+                                            practiceRoute = PracticeRoute.ChordChanges
+                                        },
+                                        openStrumming = {
+                                            metronome.stop()
+                                            practiceRoute = PracticeRoute.Strumming
+                                        },
                                         openPlayAlong = ::launchPlayAlong,
                                         setVideoFolder = repertoire::setVideoFolder,
                                         importBundled = repertoire::importBundledCharts,
@@ -203,6 +250,60 @@ class MainActivity : ComponentActivity() {
                                     onBack = { practiceRoute = PracticeRoute.Home },
                                     onPlaySong = ::launchPlayAlong,
                                 )
+                                PracticeRoute.ChordChanges -> {
+                                    DisposableEffect(Unit) { onDispose { chordChanges.stop() } }
+                                    ChordChangesScreen(
+                                        state = chordChangesState,
+                                        playhead = chordChanges::playhead,
+                                        actions = ChordChangesActions(
+                                            toggle = chordChanges::toggle,
+                                            move = chordChanges::move,
+                                            setChords = chordChanges::setChords,
+                                            setBpm = chordChanges::setBpm,
+                                            start = {
+                                                metronome.stop()
+                                                chordChanges.start()
+                                            },
+                                            stop = chordChanges::stop,
+                                            dismissResult = chordChanges::dismissResult,
+                                        ),
+                                        onBack = { practiceRoute = PracticeRoute.Home },
+                                    )
+                                }
+                                PracticeRoute.Strumming -> {
+                                    DisposableEffect(Unit) { onDispose { strumming.stop() } }
+                                    StrummingScreen(
+                                        state = strummingState,
+                                        playhead = strumming::playhead,
+                                        messages = strumming.messages,
+                                        actions = StrummingActions(
+                                            cycle = strumming::cycle,
+                                            setSubdivision = strumming::setSubdivision,
+                                            setBeats = strumming::setBeats,
+                                            clear = strumming::clear,
+                                            alternate = strumming::alternate,
+                                            open = strumming::open,
+                                            newPattern = strumming::newPattern,
+                                            save = strumming::save,
+                                            rename = strumming::rename,
+                                            delete = strumming::delete,
+                                            setBpm = strumming::setBpm,
+                                            listen = {
+                                                metronome.stop()
+                                                strumming.listen()
+                                            },
+                                            practice = {
+                                                metronome.stop()
+                                                strumming.practice()
+                                            },
+                                            stop = strumming::stop,
+                                            setClick = strumming::setClick,
+                                            setGuide = strumming::setGuide,
+                                            dismissPlaybackError = strumming::dismissPlaybackError,
+                                        ),
+                                        onBack = { practiceRoute = PracticeRoute.Home },
+                                    )
+                                }
                                 PracticeRoute.Metronome -> MetronomeScreen(
                                     state = metronomeState,
                                     engine = metronome.engine,

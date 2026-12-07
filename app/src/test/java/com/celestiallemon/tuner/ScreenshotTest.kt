@@ -22,6 +22,19 @@ import com.celestiallemon.tuner.repertoire.Song
 import com.celestiallemon.tuner.repertoire.planDay
 import com.celestiallemon.tuner.ui.AppShell
 import com.celestiallemon.tuner.ui.ChordPracticeScreen
+import com.celestiallemon.tuner.ui.ChordChangesActions
+import com.celestiallemon.tuner.ui.ChordChangesScreen
+import com.celestiallemon.tuner.ui.StrummingActions
+import com.celestiallemon.tuner.ui.StrummingScreen
+import com.celestiallemon.tuner.practice.ChordChangesUiState
+import com.celestiallemon.tuner.practice.PracticePlayhead
+import com.celestiallemon.tuner.practice.PracticeSampleRate
+import com.celestiallemon.tuner.practice.StepMark
+import com.celestiallemon.tuner.practice.StrumGrid
+import com.celestiallemon.tuner.practice.StrumPlayMode
+import com.celestiallemon.tuner.practice.StrummingUiState
+import com.celestiallemon.tuner.practice.Subdivision
+import com.celestiallemon.tuner.practice.parseStrokes
 import com.celestiallemon.tuner.ui.FretwiseTheme
 import com.celestiallemon.tuner.ui.MetronomeScreen
 import com.celestiallemon.tuner.ui.RepertoireActions
@@ -192,6 +205,51 @@ class ScreenshotTest {
                 onStopMetronome = {},
                 onBack = {},
                 onPlaySong = {},
+            )
+        }
+    }
+
+    @Test
+    fun chordChanges() = shell("13-chord-changes", Tab.Practice, left = 1) {
+        ChordChangesScreen(
+            ChordChangesUiState(chords = listOf("G", "C", "D"), bpm = 60),
+            playhead = { null },
+            actions = ChordChangesActions(),
+            onBack = {},
+        )
+    }
+
+    @Test
+    fun chordChangesDrill() {
+        val sr = PracticeSampleRate
+        // 60 BPM, 17.4 s into the minute: practice beat 17, on D with G next.
+        val head = (4 + 17.4) * sr
+        val mark = StepMark(4L + 17, (4L + 17) * sr, sr.toLong(), 60)
+        shell("14-chord-changes-drill", Tab.Practice, playing = true, left = 1) {
+            ChordChangesScreen(
+                ChordChangesUiState(chords = listOf("G", "C", "D"), drillChords = listOf("G", "C", "D"), bpm = 60, running = true),
+                playhead = { PracticePlayhead(head.toLong(), mark, 4L * sr, 64L * sr, sr) },
+                actions = ChordChangesActions(),
+                onBack = {},
+            )
+        }
+    }
+
+    @Test
+    fun strumming() {
+        val saved = StrumGrid("1", "Campfire", 4, Subdivision.Eighth, parseStrokes("D-DU-UDU")!!, 1)
+        val sr = PracticeSampleRate
+        // Practice mode, bar 3, on the "&" of 2.
+        val step = 8L + 16 + 3
+        shell("15-strumming", Tab.Practice, playing = true, left = 1) {
+            StrummingScreen(
+                StrummingUiState(
+                    loaded = true, saved = listOf(saved), editor = saved, source = saved, bpm = 84,
+                    mode = StrumPlayMode.Practice, playingCountIn = 8,
+                ),
+                playhead = { PracticePlayhead(step * 17_143L, StepMark(step, step * 17_143L, 17_143L, 84), 8 * 17_143L, null, sr) },
+                actions = StrummingActions(),
+                onBack = {},
             )
         }
     }
