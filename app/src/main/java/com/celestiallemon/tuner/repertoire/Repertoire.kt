@@ -144,6 +144,20 @@ fun relativeDay(day: LocalDate, today: LocalDate): String {
 }
 
 /** A YouTube URL for [song]: its saved link if there is one, otherwise a search for "title artist". */
+/**
+ * [link] as a web address a chart accepts: blank stays blank, "www.x.com" gets `https://`, and anything that isn't a web
+ * page (another scheme) is dropped.
+ */
+fun chartLink(link: String): String {
+    val trimmed = link.trim()
+    return when {
+        trimmed.isEmpty() -> ""
+        trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true) -> trimmed
+        "://" in trimmed || trimmed.startsWith("javascript:", ignoreCase = true) -> ""
+        else -> "https://$trimmed"
+    }
+}
+
 fun youtubeUrl(song: Song): String {
     val link = song.link.trim()
     if (link.isNotEmpty()) return if ("://" in link) link else "https://$link"

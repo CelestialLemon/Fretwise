@@ -134,7 +134,7 @@ object ChartRepository {
         chart.events.zipWithNext().any { (a, b) -> b.b <= a.b } -> "chords out of order"
         chart.beatPoints.zipWithNext().any { (a, b) -> b.t <= a.t || b.b <= a.b } -> "beat points out of order"
         chart.loops.any { !validLoop(it, chart) } -> "invalid practice loop"
-        chart.link.isNotBlank() && !chart.link.startsWith("https://") && !chart.link.startsWith("http://") -> "invalid link"
+        chart.link.isNotBlank() && !chart.link.startsWith("https://", ignoreCase = true) && !chart.link.startsWith("http://", ignoreCase = true) -> "invalid link"
         !isPlainMp4Name(chart.outputFilename) -> "invalid video filename"
         else -> null
     }

@@ -361,7 +361,7 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
                     val video = videoLibrary.resolveVideo(song, chart, source)
                     app.contentResolver.openOutputStream(uri, "wt")!!.use { out ->
                         val input = video?.let { app.contentResolver.openInputStream(it) }
-                        input.use { SongPackage.write(out, chart.copy(link = chart.link.ifBlank { song.link }), it) }
+                        input.use { SongPackage.write(out, chart.copy(link = chart.link.ifBlank { chartLink(song.link) }), it) }
                         input != null
                     }
                 }

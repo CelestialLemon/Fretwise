@@ -14,11 +14,13 @@ import com.celestiallemon.tuner.playalong.SongChart
 import com.celestiallemon.tuner.playalong.SongPackage
 import com.celestiallemon.tuner.repertoire.Level
 import com.celestiallemon.tuner.repertoire.Song
+import com.celestiallemon.tuner.repertoire.chartLink
 import com.celestiallemon.tuner.repertoire.mergeBundledCharts
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -173,6 +175,18 @@ class SongPackageTest {
         assertEquals("https://example.com/campfire", added.link)
         val mine = Song(id = "1", title = "Campfire", artist = "Nobody", link = "https://my.tabs/campfire", level = Level.L1, levelSince = 0, addedAt = 0)
         assertEquals("https://my.tabs/campfire", mergeBundledCharts(listOf(mine), listOf(chart), 1_000L).songs.single().link)
+    }
+
+    @Test
+    fun aLinkTypedInTheAppBecomesOneAChartAccepts() {
+        assertEquals("", chartLink("  "))
+        assertEquals("https://www.youtube.com/watch?v=x", chartLink(" www.youtube.com/watch?v=x "))
+        assertEquals("http://tabs.example/x", chartLink("http://tabs.example/x"))
+        assertEquals("", chartLink("ftp://files.example/x"))
+        assertEquals("", chartLink("javascript:alert(1)"))
+        for (link in listOf("www.youtube.com/watch?v=x", "HTTPS://example.com", "ftp://x/y")) {
+            assertNull(link, ChartRepository.validateChart(chart.copy(link = chartLink(link))))
+        }
     }
 
     @Test

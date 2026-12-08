@@ -129,7 +129,7 @@ export function validateChart(chart, { strictChords = false } = {}) {
   }
 
   // The app opens it, so only a web page will do.
-  if (chart.link !== undefined && chart.link !== '' && !(typeof chart.link === 'string' && /^https?:\/\//.test(chart.link))) {
+  if (chart.link !== undefined && chart.link !== '' && !(typeof chart.link === 'string' && /^https?:\/\//i.test(chart.link))) {
     errors.push('link must be a web address starting with https://');
   }
 
