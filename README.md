@@ -41,7 +41,7 @@ confuse pitch detection) or when the app leaves the screen. See `metronome/`.
   along** adds a count-in and a click under quieter guide strums, and the highlighted slot follows the audio. Patterns
   are saved to `files/strum_patterns.json`. A damaged file is set aside, never overwritten. See
   `practice/Strumming.kt` and `ui/StrummingScreen.kt`.
-- **Play-Along Video Player:** Full-screen landscape Media3 player with capo reminder, pitch-preserved speed control (`0.5×`–`1.0×`), section jumper chips, section looping, and direct "Practiced today" marking. Copy a song to the phone with `tools/playalong/playalong.mjs push` (no reinstall needed), or pick your phone's video folder once via `⋮ → Video folder`. `scripts/push_videos.sh` copies a whole folder of videos at once. See `PlayAlongActivity.kt`.
+- **Play-Along Video Player:** Full-screen landscape Media3 player with capo reminder, pitch-preserved speed control (`0.5×`, `0.75×`, `0.85×`, `0.9×`, `0.95×`, `1×`), section jumper chips, section looping, and direct "Practiced today" marking. Copy a song to the phone with `tools/playalong/playalong.mjs push` (no reinstall needed), or pick your phone's video folder once via `⋮ → Video folder`. `scripts/push_videos.sh` copies a whole folder of videos at once. See `PlayAlongActivity.kt`.
 - **Adding a song:** [tools/playalong/README.md](tools/playalong/README.md) covers the whole way from a recording to a play-along on the phone.
 
 ## Design
