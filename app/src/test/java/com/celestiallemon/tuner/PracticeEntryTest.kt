@@ -115,7 +115,7 @@ class PracticeEntryTest {
     fun practiceTabOpensChordChangesAndStrummingAndComesBack() {
         compose.onNodeWithText("Chord changes").performScrollTo().performClick()
         compose.onNodeWithText("Start 1-minute drill").assertExists()
-        compose.onNodeWithText("1 minute · a change on every beat").assertExists()
+        compose.onNodeWithText("1 minute · a chord on every beat").assertExists()
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Strumming").performScrollTo().performClick()
         compose.onNodeWithText("Listen").assertExists()

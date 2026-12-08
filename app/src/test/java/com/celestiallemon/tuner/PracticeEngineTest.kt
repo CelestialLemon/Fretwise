@@ -14,7 +14,11 @@ import com.celestiallemon.tuner.practice.StepScript
 import com.celestiallemon.tuner.practice.chordDrillFrame
 import com.celestiallemon.tuner.practice.chordIndexForStep
 import com.celestiallemon.tuner.practice.framesPerStep
-import com.celestiallemon.tuner.practice.toggleChord
+import com.celestiallemon.tuner.practice.MaxChordChanges
+import com.celestiallemon.tuner.practice.appendChord
+import com.celestiallemon.tuner.practice.changesIn
+import com.celestiallemon.tuner.practice.isPlayableLoop
+import com.celestiallemon.tuner.practice.removeChordAt
 import com.celestiallemon.tuner.ui.clockLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -140,7 +144,7 @@ class PracticeEngineTest {
             return PracticePlayhead(head, r.markAt(head), r.activeStartFrame, r.endFrame, sr)
         }
         // Count-in beat 3, halfway through it.
-        val countIn = chordDrillFrame(at(2.5), 4)
+        val countIn = chordDrillFrame(at(2.5), Four)
         assertEquals(DrillPhase.CountIn, countIn.phase)
         assertEquals(3, countIn.countInBeat)
         assertNull(countIn.current)
@@ -148,7 +152,7 @@ class PracticeEngineTest {
         assertEquals(60_000L, countIn.remainingMillis)
         assertEquals(0.5f, countIn.beatFraction, 0.01f)
         // 10.25 s into practice: beat 10 of the minute, chord 10 % 4 = 2, next is 3.
-        val active = chordDrillFrame(at(4 + 10.25), 4)
+        val active = chordDrillFrame(at(4 + 10.25), Four)
         assertEquals(DrillPhase.Active, active.phase)
         assertEquals(2, active.current)
         assertEquals(3, active.next)
@@ -156,25 +160,57 @@ class PracticeEngineTest {
         assertEquals(49_750L, active.remainingMillis)
         assertEquals(bpm, active.audibleBpm)
         // The last chord loops back to the first.
-        val wrap = chordDrillFrame(at(4 + 3.1), 4)
+        val wrap = chordDrillFrame(at(4 + 3.1), Four)
         assertEquals(3, wrap.current)
         assertEquals(0, wrap.next)
         // At the end, nothing is left.
-        assertEquals(0L, chordDrillFrame(at(64.0), 4).remainingMillis)
+        assertEquals(0L, chordDrillFrame(at(64.0), Four).remainingMillis)
         assertEquals("0:00", clockLabel(0))
         assertEquals("1:00", clockLabel(60_000))
         assertEquals("0:50", clockLabel(49_750))
         // Nothing playing.
-        assertEquals(DrillPhase.Ready, chordDrillFrame(null, 4).phase)
+        assertEquals(DrillPhase.Ready, chordDrillFrame(null, Four).phase)
     }
 
     @Test
-    fun selectionKeepsAtLeastTwoAndAtMostEightChords() {
-        assertEquals(listOf("C", "G"), toggleChord(listOf("C", "G"), "C"))
-        assertEquals(listOf("C", "G", "D"), toggleChord(listOf("C", "G"), "D"))
-        assertEquals(listOf("G", "D"), toggleChord(listOf("C", "G", "D"), "C"))
-        val eight = listOf("C", "G", "D", "Em", "Am", "A", "E", "F")
-        assertEquals(eight, toggleChord(eight, "Dm"))
+    fun theLoopIsBuiltOneChordAtATimeAndCanRepeatAChord() {
+        // Tapping a chord adds it at the end, even when it's already in the loop.
+        var loop = emptyList<String>()
+        for (c in listOf("C", "G", "Am", "G")) loop = appendChord(loop, c)
+        assertEquals(listOf("C", "G", "Am", "G"), loop)
+        // Removing by place takes out that G, not the first one.
+        assertEquals(listOf("C", "G", "Am"), removeChordAt(loop, 3))
+        assertEquals(listOf("C", "Am", "G"), removeChordAt(loop, 1))
+        assertEquals(loop, removeChordAt(loop, 9))
+        // Nothing past the longest loop.
+        val full = List(MaxChordChanges) { if (it % 2 == 0) "C" else "G" }
+        assertEquals(full, appendChord(full, "D"))
+        // Playable once it has two chords that aren't all the same.
+        assertFalse(isPlayableLoop(emptyList()))
+        assertFalse(isPlayableLoop(listOf("C")))
+        assertFalse(isPlayableLoop(listOf("C", "C")))
+        assertTrue(isPlayableLoop(listOf("C", "C", "G")))
+        assertTrue(isPlayableLoop(listOf("G", "C")))
+    }
+
+    @Test
+    fun aRepeatedChordIsHeldNotCountedAsAChange() {
+        // No repeats: every beat is a change, counting the first chord.
+        assertEquals(60L, changesIn(listOf("C", "G", "D"), 60))
+        // C C G G: a change every other beat.
+        assertEquals(1L, changesIn(listOf("C", "C", "G", "G"), 1))
+        assertEquals(1L, changesIn(listOf("C", "C", "G", "G"), 2))
+        assertEquals(2L, changesIn(listOf("C", "C", "G", "G"), 3))
+        assertEquals(30L, changesIn(listOf("C", "C", "G", "G"), 60))
+        // Wrapping from the last G back to a first G isn't a change: G C G, G C G, ...
+        assertEquals(listOf(1L, 2L, 3L, 3L, 4L, 5L, 5L), (1L..7L).map { changesIn(listOf("G", "C", "G"), it) })
+        // Brute force agrees on a mixed loop.
+        val loop = listOf("C", "G", "G", "Am", "C")
+        for (beats in 0L..40L) {
+            val expected = (0 until beats.toInt()).count { it == 0 || loop[it % loop.size] != loop[(it - 1) % loop.size] }.toLong()
+            assertEquals("after $beats beats", expected, changesIn(loop, beats))
+        }
+        assertEquals(0L, changesIn(emptyList(), 10))
     }
 
     // ---- BPM: before and during practice -------------------------------------------------------------------------
@@ -348,5 +384,9 @@ class PracticeEngineTest {
         assertEquals(0L, r.activeStartFrame)
         // 8th notes at 120 BPM: 4 steps a second.
         assertEquals(120L, r.activeSteps)
+    }
+
+    private companion object {
+        val Four = listOf("C", "G", "D", "Em")
     }
 }

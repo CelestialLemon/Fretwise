@@ -22,7 +22,7 @@ import com.celestiallemon.tuner.practice.StrumLive
 import com.celestiallemon.tuner.practice.StrumScript
 import com.celestiallemon.tuner.practice.Subdivision
 import com.celestiallemon.tuner.practice.chordDrillFrame
-import com.celestiallemon.tuner.practice.moveChord
+import com.celestiallemon.tuner.practice.moveChordAt
 import com.celestiallemon.tuner.practice.parseStrokes
 import com.celestiallemon.tuner.practice.softLimit
 import com.celestiallemon.tuner.practice.strumFrame
@@ -971,7 +971,7 @@ class PracticeEngineRobustnessTest {
         r.renderSeconds(65.0)
         val marks = r.marks()
         fun frameAt(m: com.celestiallemon.tuner.practice.StepMark) =
-            chordDrillFrame(PracticePlayhead(m.frame + 100, m, r.activeStartFrame, r.endFrame, sr), 3)
+            chordDrillFrame(PracticePlayhead(m.frame + 100, m, r.activeStartFrame, r.endFrame, sr), listOf("C", "G", "D"))
         val last = frameAt(marks.last())
         assertEquals(DrillPhase.Active, last.phase)
         assertTrue(last.finalBeat)
@@ -980,7 +980,7 @@ class PracticeEngineRobustnessTest {
         assertFalse(beforeLast.finalBeat)
         // A count-in beat is never the last.
         val countIn = com.celestiallemon.tuner.practice.StepMark(1, sr.toLong(), sr.toLong(), 60)
-        assertFalse(chordDrillFrame(PracticePlayhead(sr + 100L, countIn, null, null, sr), 3).finalBeat)
+        assertFalse(chordDrillFrame(PracticePlayhead(sr + 100L, countIn, null, null, sr), listOf("C", "G", "D")).finalBeat)
     }
 
     @Test
@@ -1030,16 +1030,18 @@ class PracticeEngineRobustnessTest {
     @Test
     fun chordsMoveOnePlaceAtATime() {
         val loop = listOf("C", "G", "D", "Em")
-        assertEquals(listOf("C", "D", "G", "Em"), moveChord(loop, "D", -1))
-        assertEquals(listOf("G", "C", "D", "Em"), moveChord(loop, "C", 1))
-        assertEquals(loop, moveChord(loop, "C", -1))
-        assertEquals(loop, moveChord(loop, "Em", 1))
-        assertEquals(loop, moveChord(loop, "F", 1))
+        assertEquals(listOf("C", "D", "G", "Em"), moveChordAt(loop, 2, -1))
+        assertEquals(listOf("G", "C", "D", "Em"), moveChordAt(loop, 0, 1))
+        assertEquals(loop, moveChordAt(loop, 0, -1))
+        assertEquals(loop, moveChordAt(loop, 3, 1))
+        assertEquals(loop, moveChordAt(loop, 7, 1))
         // Moving one chord across the whole loop and back restores it.
         var l = loop
-        repeat(3) { l = moveChord(l, "C", 1) }
+        for (i in 0 until 3) l = moveChordAt(l, i, 1)
         assertEquals(listOf("G", "D", "Em", "C"), l)
-        repeat(3) { l = moveChord(l, "C", -1) }
+        for (i in 3 downTo 1) l = moveChordAt(l, i, -1)
+        // With a chord in twice, only the one at that place moves.
+        assertEquals(listOf("G", "C", "Am", "G"), moveChordAt(listOf("C", "G", "Am", "G"), 1, -1))
         assertEquals(loop, l)
     }
 }

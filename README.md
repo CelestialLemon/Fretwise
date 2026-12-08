@@ -30,7 +30,7 @@ confuse pitch detection) or when the app leaves the screen. See `metronome/`.
 
 - **Repertoire:** Songs move through four levels by hand: **L1** (just picked up) → **L2** → **L3** → **Memory**. L1–L3 have soft caps (3/3/4) that warn without blocking. Each day the app picks the least recently practiced song from every level; tick them off or swap one for another song in its level. Bundled play-along song charts live in `app/src/main/assets/charts/` and seed automatically on first launch (or via `⋮ → Sync play-along songs`). The same Sync action imports new songs from the phone's video folder, so adding one doesn't need a new APK. Data lives in `files/repertoire.json` with `⋮ → Export/Import` JSON backups. See `repertoire/` and `playalong/`.
 - **Chord Practice:** Open from any song (or Quick Tools) for fretboard diagrams, metronome-paced progression and 2-chord transition drills with beat-synced strumming arrows, a 1-minute chord-change timer, and one-tap handoff to the song's play-along video. See `ui/ChordPracticeScreen.kt`.
-- **Chord changes:** Pick two to eight chords, set a BPM, and run a 1-minute drill. After a one-bar count-in, the
+- **Chord changes:** Build a loop of up to 16 chords by tapping them in order (the same chord can go in more than once, and **Clear** starts over), set a BPM, and run a 1-minute drill. After a one-bar count-in, the
   chord changes on every beat and loops through your chords in order. The screen shows the chord to play, the next one,
   a beat pulse and the time left. You don't tap anything and the microphone stays off. After exactly 60 s of audio
   you get a summary and a one-tap restart. Clicks, visuals and the clock all come from one sample-accurate audio
