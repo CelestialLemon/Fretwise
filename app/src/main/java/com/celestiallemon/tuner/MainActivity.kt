@@ -256,7 +256,11 @@ class MainActivity : ComponentActivity() {
                                         state = chordChangesState,
                                         playhead = chordChanges::playhead,
                                         actions = ChordChangesActions(
-                                            toggle = chordChanges::toggle,
+                                            add = chordChanges::add,
+                                            removeAt = chordChanges::removeAt,
+                                            removeLast = chordChanges::removeLast,
+                                            clear = chordChanges::clear,
+                                            undoClear = chordChanges::undoClear,
                                             move = chordChanges::move,
                                             setChords = chordChanges::setChords,
                                             setBpm = chordChanges::setBpm,

@@ -31,7 +31,9 @@ import com.celestiallemon.tuner.practice.PracticeSampleRate
 import com.celestiallemon.tuner.practice.PracticeSummary
 import com.celestiallemon.tuner.practice.StepMark
 import com.celestiallemon.tuner.practice.StepScript
-import com.celestiallemon.tuner.practice.moveChord
+import com.celestiallemon.tuner.practice.appendChord
+import com.celestiallemon.tuner.practice.moveChordAt
+import com.celestiallemon.tuner.practice.removeChordAt
 import com.celestiallemon.tuner.ui.ChordChangesActions
 import com.celestiallemon.tuner.ui.ChordChangesScreen
 import com.celestiallemon.tuner.ui.FretwiseTheme
@@ -137,47 +139,89 @@ class ChordChangesTest {
     fun theLoopCanBeReorderedAndTheOrderIsKept() {
         val vm = viewModel()
         vm.setChords(listOf("C", "G", "D", "Em"))
-        vm.move("D", -1)
+        vm.move(2, -1)
         assertEquals(listOf("C", "D", "G", "Em"), vm.state.value.chords)
-        vm.move("C", -1) // already first
-        vm.move("Em", 1) // already last
+        vm.move(0, -1) // already first
+        vm.move(3, 1) // already last
         assertEquals(listOf("C", "D", "G", "Em"), vm.state.value.chords)
-        vm.move("C", 1)
+        vm.move(0, 1)
         assertEquals(listOf("D", "C", "G", "Em"), vm.state.value.chords)
         assertEquals(listOf("D", "C", "G", "Em"), viewModel().state.value.chords)
     }
 
     @Test
     fun tappingAChordInTheLoopOffersMoveAndRemove() {
-        val state = mutableStateOf(ChordChangesUiState(chords = listOf("C", "G", "D"), bpm = 60))
-        val moves = mutableListOf<Pair<String, Int>>()
+        val state = mutableStateOf(ChordChangesUiState(chords = listOf("C", "G", "D", "G"), bpm = 60))
+        val moves = mutableListOf<Pair<Int, Int>>()
         compose.setContent {
             FretwiseTheme {
                 ChordChangesScreen(
                     state = state.value,
                     playhead = { null },
                     actions = ChordChangesActions(
-                        toggle = { c -> state.value = state.value.copy(chords = state.value.chords - c) },
-                        move = { c, d -> moves += c to d; state.value = state.value.copy(chords = moveChord(state.value.chords, c, d)) },
+                        removeAt = { i -> state.value = state.value.copy(chords = removeChordAt(state.value.chords, i)) },
+                        move = { i, d -> moves += i to d; state.value = state.value.copy(chords = moveChordAt(state.value.chords, i, d)) },
                     ),
                     onBack = {},
                 )
             }
         }
-        compose.onNodeWithText("Tap a chord in your loop to move it or take it out; tap chords below to add them.").assertExists()
-        compose.onNodeWithContentDescription("Move G later").assertDoesNotExist()
-        // The loop row comes before the chord grid, so its "G" is the first one.
-        compose.onAllNodesWithText("G").onFirst().performClick()
-        compose.onNodeWithContentDescription("Move G later").performClick()
-        assertEquals(listOf("G" to 1), moves)
-        assertEquals(listOf("C", "D", "G"), state.value.chords)
-        // G is now last: it can't go later, but can go earlier.
-        compose.onNodeWithContentDescription("Move G later").assertIsNotEnabled()
-        compose.onNodeWithContentDescription("Move G earlier").assertIsEnabled().performClick()
-        assertEquals(listOf("C", "G", "D"), state.value.chords)
-        compose.onNodeWithContentDescription("Remove G").performClick()
-        assertEquals(listOf("C", "D"), state.value.chords)
-        compose.onNodeWithContentDescription("Remove G").assertDoesNotExist()
+        compose.onNodeWithText("Tap a chord in your loop to move or remove it. Repeat a chord to hold it for another beat.").assertExists()
+        compose.onNodeWithContentDescription("Move D later").assertDoesNotExist()
+        // The loop row comes before the chord grid, so its "D" is the first one.
+        compose.onAllNodesWithText("D").onFirst().performClick()
+        compose.onNodeWithContentDescription("Move D later").performClick()
+        assertEquals(listOf(2 to 1), moves)
+        assertEquals(listOf("C", "G", "G", "D"), state.value.chords)
+        // D is now last and still selected: it can't go later, but can go earlier.
+        compose.onNodeWithContentDescription("Move D later").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Move D earlier").assertIsEnabled().performClick()
+        assertEquals(listOf("C", "G", "D", "G"), state.value.chords)
+        compose.onNodeWithContentDescription("Remove D").performClick()
+        assertEquals(listOf("C", "G", "G"), state.value.chords)
+        compose.onNodeWithContentDescription("Remove D").assertDoesNotExist()
+    }
+
+    @Test
+    fun aLoopIsClearedAndBuiltAgainOneChordAtATime() {
+        val state = mutableStateOf(ChordChangesUiState(chords = listOf("C", "G"), bpm = 60))
+        compose.setContent {
+            FretwiseTheme {
+                ChordChangesScreen(
+                    state = state.value,
+                    playhead = { null },
+                    actions = ChordChangesActions(
+                        add = { c -> state.value = state.value.copy(chords = appendChord(state.value.chords, c), cleared = null) },
+                        removeLast = { state.value = state.value.copy(chords = state.value.chords.dropLast(1)) },
+                        clear = { state.value = state.value.copy(chords = emptyList(), cleared = state.value.chords) },
+                        undoClear = { state.value = state.value.copy(chords = state.value.cleared!!, cleared = null) },
+                    ),
+                    onBack = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Clear").performClick()
+        assertEquals(emptyList<String>(), state.value.chords)
+        compose.onNodeWithText("Empty: add chords to build a loop").assertExists()
+        compose.onNodeWithText("Start 1-minute drill").assertIsNotEnabled()
+        // Undo is offered until the loop changes again.
+        compose.onNodeWithText("Undo clear").performClick()
+        assertEquals(listOf("C", "G"), state.value.chords)
+        compose.onNodeWithText("Clear").performClick()
+
+        // G then C: the order they're tapped in.
+        compose.onNodeWithText("G").performScrollTo().performClick()
+        compose.onNodeWithText("Add at least two different chords. A chord can go in more than once.").assertExists()
+        compose.onAllNodesWithText("C").onFirst().performScrollTo().performClick()
+        assertEquals(listOf("G", "C"), state.value.chords)
+        compose.onNodeWithText("Undo clear").assertDoesNotExist()
+        // The same chord again, for a G C G loop.
+        compose.onAllNodesWithText("G")[1].performScrollTo().performClick()
+        assertEquals(listOf("G", "C", "G"), state.value.chords)
+        compose.onNodeWithText("×2").assertExists()
+        compose.onNodeWithContentDescription("Remove the last chord").performClick()
+        assertEquals(listOf("G", "C"), state.value.chords)
+        compose.onNodeWithText("Start 1-minute drill").assertIsEnabled()
     }
 
     @Test
@@ -225,33 +269,54 @@ class ChordChangesTest {
         val vm = viewModel()
         assertEquals(listOf("C", "G"), vm.state.value.chords)
         assertEquals(60, vm.state.value.bpm)
-        vm.toggle("D")
-        vm.toggle("Em")
-        vm.toggle("C")
+        vm.add("D")
+        vm.add("G")
+        vm.removeAt(0)
         vm.setBpm(72)
-        assertEquals(listOf("G", "D", "Em"), vm.state.value.chords)
+        assertEquals(listOf("G", "D", "G"), vm.state.value.chords)
         // A fresh view model (app restart) gets the same loop and tempo.
         val again = viewModel()
-        assertEquals(listOf("G", "D", "Em"), again.state.value.chords)
+        assertEquals(listOf("G", "D", "G"), again.state.value.chords)
         assertEquals(72, again.state.value.bpm)
         // Nothing went into the metronome's preferences.
         assertTrue(app.getSharedPreferences("metronome", Context.MODE_PRIVATE).all.isEmpty())
     }
 
     @Test
-    fun neverDropsBelowTwoChordsAndIgnoresUnknownSavedOnes() {
+    fun aClearedLoopStaysEmptyUntilRebuiltAndWontStart() {
         val vm = viewModel()
-        vm.toggle("C")
+        vm.clear()
+        assertEquals(emptyList<String>(), vm.state.value.chords)
+        assertEquals(listOf("C", "G"), vm.state.value.cleared)
+        vm.undoClear()
         assertEquals(listOf("C", "G"), vm.state.value.chords)
-        vm.setChords(listOf("C"))
-        assertEquals(listOf("C", "G"), vm.state.value.chords)
+        assertNull(vm.state.value.cleared)
+        vm.clear()
+        vm.add("Am")
+        assertNull("Any edit ends the chance to undo the clear", vm.state.value.cleared)
+        vm.start()
+        assertFalse("One chord is not a loop", vm.state.value.running)
+        vm.removeLast()
+        // Restarting the app keeps the empty loop, rather than bringing back the default.
+        assertEquals(emptyList<String>(), viewModel().state.value.chords)
+        // Unknown saved chords are dropped, and the tempo is kept in range.
         app.getSharedPreferences(ChordChangesViewModel.PrefsName, Context.MODE_PRIVATE).edit()
-            .putString("chords", "Xyz|G")
+            .putString("chords", "Xyz|G|G|C")
             .putInt("bpm", 9_999)
             .commit()
-        val fallback = viewModel()
-        assertEquals(listOf("C", "G"), fallback.state.value.chords)
-        assertEquals(250, fallback.state.value.bpm)
+        val restored = viewModel()
+        assertEquals(listOf("G", "G", "C"), restored.state.value.chords)
+        assertEquals(250, restored.state.value.bpm)
+    }
+
+    @Test
+    fun aHeldChordIsNotCountedAsAChange() {
+        val engine = CapturingEngine()
+        val vm = make { ChordChangesViewModel(app, engine) }
+        vm.setChords(listOf("C", "C", "G", "G"))
+        vm.start()
+        engine.finishes.single()(PracticeSummary(60, 60, 60, 60, 60))
+        assertEquals(30L, vm.state.value.result?.changes)
     }
 
     @Test
@@ -331,14 +396,14 @@ class ChordChangesTest {
     fun pickerNeedsTwoChordsAndStartsTheDrill() {
         val state = mutableStateOf(ChordChangesUiState(chords = listOf("C"), bpm = 60))
         var started = 0
-        val toggled = mutableListOf<String>()
+        val added = mutableListOf<String>()
         compose.setContent {
             FretwiseTheme {
                 ChordChangesScreen(
                     state = state.value,
                     playhead = { null },
                     actions = ChordChangesActions(
-                        toggle = { toggled += it; state.value = state.value.copy(chords = state.value.chords + it) },
+                        add = { added += it; state.value = state.value.copy(chords = state.value.chords + it) },
                         start = { started++ },
                     ),
                     onBack = {},
@@ -346,9 +411,9 @@ class ChordChangesTest {
             }
         }
         compose.onNodeWithText("Start 1-minute drill").assertIsNotEnabled()
-        compose.onNodeWithText("Tap chords below to add them. You need at least two.").assertExists()
+        compose.onNodeWithText("Add at least two different chords. A chord can go in more than once.").assertExists()
         compose.onNodeWithText("Em").performScrollTo().performClick()
-        assertEquals(listOf("Em"), toggled)
+        assertEquals(listOf("Em"), added)
         compose.onNodeWithText("Start 1-minute drill").assertIsEnabled().performClick()
         assertEquals(1, started)
         compose.onNodeWithText("4-beat count-in, then 60 changes in 60s").assertExists()

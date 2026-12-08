@@ -19,8 +19,11 @@ const val ChordCountInBeats = 4
 /** Length of a chord-change drill. */
 const val ChordDrillSeconds = 60
 
+/** A loop needs at least this many chords, and at least two different ones, to be practiced. */
 const val MinChordChanges = 2
-const val MaxChordChanges = 8
+
+/** The longest loop. A chord can appear more than once, so this is slots, not distinct chords. */
+const val MaxChordChanges = 16
 const val DefaultChordBpm = 60
 
 /**
@@ -62,7 +65,10 @@ data class ChordDrillFrame(
     val current: Int?,
     /** Index of the chord coming up on the next beat (the first chord during the count-in). */
     val next: Int,
-    /** Changes heard so far (beats of active practice, counting the current one). */
+    /**
+     * Changes heard so far, counting the current beat and the first chord. A beat that repeats the chord before it
+     * isn't a change.
+     */
     val changes: Long,
     /** Progress [0, 1) through the current beat, for the pulse. */
     val beatFraction: Float,
@@ -73,13 +79,14 @@ data class ChordDrillFrame(
     val finalBeat: Boolean = false,
 )
 
-/** Maps the speaker position to what the drill screen shows. */
+/** Maps the speaker position to what the drill screen shows for [chords]. */
 fun chordDrillFrame(
     playhead: PracticePlayhead?,
-    chordCount: Int,
+    chords: List<String>,
     countInSteps: Int = ChordCountInBeats,
     seconds: Int = ChordDrillSeconds,
 ): ChordDrillFrame {
+    val chordCount = chords.size
     val full = seconds * 1_000L
     val mark = playhead?.mark
     if (playhead == null || mark == null) {
@@ -103,7 +110,7 @@ fun chordDrillFrame(
             countInBeat = 0,
             current = current,
             next = (current + 1) % chordCount.coerceAtLeast(1),
-            changes = mark.step - countInSteps + 1,
+            changes = changesIn(chords, mark.step - countInSteps + 1),
             beatFraction = playhead.fraction,
             remainingMillis = playhead.remainingMillis ?: full,
             audibleBpm = mark.bpm,
@@ -112,20 +119,36 @@ fun chordDrillFrame(
     }
 }
 
-/** Adds or removes [chord] from an ordered selection, keeping at least [MinChordChanges] and at most [MaxChordChanges]. */
-fun toggleChord(selection: List<String>, chord: String): List<String> = when {
-    chord in selection -> if (selection.size > MinChordChanges) selection - chord else selection
-    selection.size >= MaxChordChanges -> selection
-    else -> selection + chord
+/**
+ * Number of chord changes in the first [beats] beats of practice on [loop], counting the first chord. A beat that
+ * repeats the chord before it (C C G G holds each chord for two beats) isn't a change, and neither is wrapping round
+ * from a loop's last chord to a first chord that's the same.
+ */
+fun changesIn(loop: List<String>, beats: Long): Long {
+    if (loop.isEmpty() || beats <= 0) return 0
+    val n = loop.size
+    fun changesAt(i: Int) = loop[i] != loop[(i + n - 1) % n]
+    // Beat 0 always counts. Every run of n beats after it covers each place in the loop once.
+    val after = beats - 1
+    return 1 + (after / n) * loop.indices.count(::changesAt) + (1..(after % n).toInt()).count(::changesAt)
 }
 
-/** Moves [chord] one place earlier ([delta] = -1) or later (+1) in the loop; at either end it stays put. */
-fun moveChord(selection: List<String>, chord: String, delta: Int): List<String> {
-    val from = selection.indexOf(chord)
-    if (from < 0) return selection
-    val to = (from + delta).coerceIn(0, selection.lastIndex)
-    if (to == from) return selection
-    return selection.toMutableList().apply { add(to, removeAt(from)) }
+/** Whether [loop] can be practiced: at least [MinChordChanges] chords, and not all the same one. */
+fun isPlayableLoop(loop: List<String>): Boolean = loop.size >= MinChordChanges && loop.distinct().size >= 2
+
+/** Adds [chord] at the end of the loop. The same chord can go in more than once; a full loop stays as it is. */
+fun appendChord(loop: List<String>, chord: String): List<String> = if (loop.size >= MaxChordChanges) loop else loop + chord
+
+/** Takes the chord at [index] out of the loop. */
+fun removeChordAt(loop: List<String>, index: Int): List<String> =
+    if (index in loop.indices) loop.toMutableList().apply { removeAt(index) } else loop
+
+/** Moves the chord at [index] one place earlier ([delta] = -1) or later (+1); at either end it stays put. */
+fun moveChordAt(loop: List<String>, index: Int, delta: Int): List<String> {
+    if (index !in loop.indices) return loop
+    val to = (index + delta).coerceIn(0, loop.lastIndex)
+    if (to == index) return loop
+    return loop.toMutableList().apply { add(to, removeAt(index)) }
 }
 
 /** Quick picks for common beginner changes. */
@@ -167,8 +190,10 @@ data class ChordChangesUiState(
     val failed: Boolean = false,
     /** Id of the running (or last) drill; callbacks from any other drill are ignored. */
     val session: Long = 0L,
+    /** The loop as it was before it was cleared, until anything else changes it, so a clear can be undone. */
+    val cleared: List<String>? = null,
 ) {
-    val canStart: Boolean get() = chords.size >= MinChordChanges
+    val canStart: Boolean get() = isPlayableLoop(chords)
 }
 
 /**
@@ -187,14 +212,13 @@ class ChordChangesViewModel @JvmOverloads constructor(
     val state: StateFlow<ChordChangesUiState> = _state.asStateFlow()
 
     private fun loadSettings(): ChordChangesUiState {
+        // An empty saved loop is a loop that was cleared, and stays empty; only a missing one gets the default.
         val saved = prefs.getString("chords", null)
             ?.split('|')
             ?.filter { ChordLibrary.find(it) != null }
-            ?.distinct()
             ?.take(MaxChordChanges)
-            .orEmpty()
         return ChordChangesUiState(
-            chords = saved.takeIf { it.size >= MinChordChanges } ?: listOf("C", "G"),
+            chords = saved ?: listOf("C", "G"),
             bpm = prefs.getInt("bpm", DefaultChordBpm).coerceIn(MinBpm, MaxBpm),
         )
     }
@@ -204,15 +228,35 @@ class ChordChangesViewModel @JvmOverloads constructor(
         putInt("bpm", s.bpm)
     }
 
-    fun toggle(chord: String) = setChords(toggleChord(_state.value.chords, chord))
+    /** Adds [chord] at the end of the loop, even if it's already in it. */
+    fun add(chord: String) = setChords(appendChord(_state.value.chords, chord))
 
-    /** Moves [chord] one place earlier (-1) or later (+1) in the loop. */
-    fun move(chord: String, delta: Int) = setChords(moveChord(_state.value.chords, chord, delta))
+    /** Takes the chord at [index] out of the loop. */
+    fun removeAt(index: Int) = setChords(removeChordAt(_state.value.chords, index))
 
+    /** Takes the last chord out of the loop. */
+    fun removeLast() = removeAt(_state.value.chords.lastIndex)
+
+    /** Moves the chord at [index] one place earlier (-1) or later (+1) in the loop. */
+    fun move(index: Int, delta: Int) = setChords(moveChordAt(_state.value.chords, index, delta))
+
+    /** Empties the loop so it can be built again from scratch; [undoClear] brings it back. */
+    fun clear() {
+        val before = _state.value.chords
+        if (before.isEmpty()) return
+        setChords(emptyList())
+        _state.update { it.copy(cleared = before) }
+    }
+
+    fun undoClear() {
+        val before = _state.value.cleared ?: return
+        setChords(before)
+    }
+
+    /** Replaces the whole loop. It may be empty or not yet playable while it's being built; [start] waits for that. */
     fun setChords(chords: List<String>) {
-        val clean = chords.filter { ChordLibrary.find(it) != null }.distinct().take(MaxChordChanges)
-        if (clean.size < MinChordChanges) return
-        _state.update { it.copy(chords = clean, result = null) }
+        val clean = chords.filter { ChordLibrary.find(it) != null }.take(MaxChordChanges)
+        _state.update { it.copy(chords = clean, result = null, cleared = null) }
         persist(_state.value)
     }
 
@@ -242,7 +286,13 @@ class ChordChangesViewModel @JvmOverloads constructor(
                     if (it.session != id || !it.running) it
                     else it.copy(
                         running = false,
-                        result = ChordDrillResult(summary.activeSteps, summary.endBpm, chords, summary.minBpm, summary.maxBpm),
+                        result = ChordDrillResult(
+                            changesIn(chords, summary.activeSteps),
+                            summary.endBpm,
+                            chords,
+                            summary.minBpm,
+                            summary.maxBpm,
+                        ),
                     )
                 }
             },
