@@ -258,6 +258,8 @@ class ChordChangesViewModel @JvmOverloads constructor(
         stop()
         val fallback = defaultLoop.ifEmpty { if (songChords.isEmpty()) listOf("C", "G") else songChords.take(2) }
         _state.value = loadSettings(songId, palette, fallback).copy(session = current.session)
+        // A song's first tempo comes from free practice; keep it, so changing that later doesn't move this song's.
+        if (songId != null && !prefs.contains(bpmKey(songId))) prefs.edit { putInt(bpmKey(songId), _state.value.bpm) }
     }
 
     /** Adds [chord] at the end of the loop, even if it's already in it. */

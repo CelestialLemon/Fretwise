@@ -310,6 +310,13 @@ class ChordChangesTest {
         again.open("mine", mine, defaultLoop = listOf("C", "G"))
         assertEquals(listOf("Em", "D"), again.state.value.chords)
         assertEquals(90, again.state.value.bpm)
+        // A song practiced at the tempo it started with keeps it when free practice's tempo changes.
+        again.open("perfect", listOf("G", "Em", "C", "D"))
+        assertEquals(72, again.state.value.bpm)
+        again.open(null)
+        again.setBpm(120)
+        again.open("perfect", listOf("G", "Em", "C", "D"))
+        assertEquals(72, again.state.value.bpm)
         // A song without chords (typed in by hand) gets the whole library, but still its own loop.
         again.open("manual", emptyList())
         assertEquals(listOf("C", "G"), again.state.value.chords)
