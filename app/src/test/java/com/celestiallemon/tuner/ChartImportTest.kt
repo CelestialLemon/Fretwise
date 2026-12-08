@@ -25,6 +25,7 @@ import com.celestiallemon.tuner.playalong.ChordEvent
 import com.celestiallemon.tuner.playalong.LoadedChart
 import com.celestiallemon.tuner.playalong.RejectedChart
 import com.celestiallemon.tuner.playalong.SongChart
+import com.celestiallemon.tuner.playalong.SongPackage
 import com.celestiallemon.tuner.playalong.VideoLibrary
 import com.celestiallemon.tuner.repertoire.BackupFormat
 import com.celestiallemon.tuner.repertoire.Level
@@ -34,6 +35,7 @@ import com.celestiallemon.tuner.repertoire.Song
 import com.celestiallemon.tuner.repertoire.SongDraft
 import com.celestiallemon.tuner.repertoire.facts
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -577,6 +579,51 @@ class ChartImportTest {
         }
         val video = File(pushedDir, "Campfire.mp4").apply { writeText("video") }
         assertEquals(Uri.fromFile(video), resolveVideo(song))
+    }
+
+    private fun RepertoireViewModel.hasCampfire() = state.value.songs.any { it.chartId == "campfire" }
+
+    @Test
+    fun aDeletedPlayAlongSongStaysDeleted() {
+        push(chart)
+        withModel { model ->
+            model.delete(model.sync().id)
+            model.importBundledCharts()
+            waitUntil { !model.isSyncing }
+            assertFalse("A sync doesn't add it back", model.hasCampfire())
+        }
+        withModel { model ->
+            model.importBundledCharts()
+            waitUntil { !model.isSyncing }
+            assertFalse("Nor a sync after a restart", model.hasCampfire())
+        }
+    }
+
+    @Test
+    fun undoingADeleteKeepsTheSongThroughTheNextSync() {
+        push(chart)
+        withModel { model ->
+            val song = model.sync()
+            model.delete(song.id)
+            runBlocking { model.messages.first { it.text.startsWith("Deleted") } }.undo!!()
+            assertEquals(song.id, model.sync().id)
+        }
+    }
+
+    @Test
+    fun importingADeletedSongsFileBringsItBack() {
+        push(chart)
+        val file = File(app.cacheDir, "Campfire.fretwise").apply { outputStream().use { SongPackage.write(it, chart, null) } }
+        withModel { model ->
+            model.delete(model.sync().id)
+            model.importSongFile(Uri.fromFile(file))
+            waitUntil { !model.isSyncing && model.hasCampfire() }
+        }
+        withModel { model ->
+            model.importBundledCharts()
+            waitUntil { !model.isSyncing }
+            assertTrue("It stays after the next sync", model.hasCampfire())
+        }
     }
 
     private fun waitUntil(condition: () -> Boolean) {

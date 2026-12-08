@@ -150,4 +150,13 @@ class PlayAlongTest {
         val top = SpeedOptions.filter { it >= 0.85f }
         assertTrue(top.zipWithNext().all { (a, b) -> b - a <= 0.051f })
     }
+
+    @Test
+    fun aRemovedChartIsNotAddedBackButCanStillBeLinkedByHand() {
+        val chart = SongChart(id = "mine", title = "Mine", artist = "Taylor Swift", outputFilename = "Mine.mp4")
+        assertTrue(mergeBundledCharts(emptyList(), listOf(chart), now = 0, removed = setOf("mine")).songs.isEmpty())
+        val typed = Song(id = "typed", title = "Mine", artist = "", levelSince = 0, addedAt = 0)
+        val linked = mergeBundledCharts(listOf(typed), listOf(chart), now = 0, removed = setOf("mine"))
+        assertEquals(listOf("typed" to "mine"), linked.songs.map { it.id to it.chartId })
+    }
 }

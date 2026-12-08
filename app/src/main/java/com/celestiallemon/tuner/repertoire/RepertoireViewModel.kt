@@ -43,6 +43,8 @@ data class RepertoireUiState(
     val charts: Map<String, SongChart> = emptyMap(),
     /** Display name of the user's selected video folder, if any. */
     val videoFolderName: String? = null,
+    /** See [RepertoireData.removedCharts]. */
+    val removedCharts: Set<String> = emptySet(),
 ) {
     fun song(id: String?) = songs.firstOrNull { it.id == id }
 
@@ -122,6 +124,7 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
                     plan = planDay(today, data.songs, data.today),
                     charts = chartMap,
                     videoFolderName = folderName,
+                    removedCharts = data.removedCharts,
                 )
             }
             if (seeded) persist()
@@ -184,10 +187,17 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     fun delete(id: String) {
         val song = _state.value.song(id) ?: return
         val index = _state.value.songs.indexOf(song)
-        update { it.copy(songs = it.songs - song) }
+        // Remember a play-along song's chart, or the next sync would add the song straight back.
+        val chartId = song.chartId?.takeIf { it.isNotBlank() && it !in _state.value.removedCharts }
+        update { it.copy(songs = it.songs - song, removedCharts = it.removedCharts + listOfNotNull(chartId)) }
         _messages.trySend(
             Message("Deleted “${song.title}”") {
-                update { s -> s.copy(songs = s.songs.toMutableList().apply { add(index.coerceAtMost(size), song) }) }
+                update { s ->
+                    s.copy(
+                        songs = s.songs.toMutableList().apply { add(index.coerceAtMost(size), song) },
+                        removedCharts = s.removedCharts - listOfNotNull(chartId).toSet(),
+                    )
+                }
             },
         )
     }
@@ -281,17 +291,26 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
                 return@launch
             }
             val chartsById = charts.associateBy { it.id }
+            // Picking a song's file asks for it, even if the user deleted that song before.
+            val importedChart = picked?.let { p ->
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        p.open().use { if (SongPackage.isPackage(p.name)) SongPackage.readSong(it) else SongChart.decode(it.readBytes().decodeToString()) }
+                    }
+                }.getOrNull()
+            }
             val now = System.currentTimeMillis()
             var added = 0
             var linked = 0
             var revised = emptySet<String>()
             // Merge into the state as it is now, so a song ticked off while the files were being read stays ticked.
             updateUnsaved { s ->
-                val merged = mergeBundledCharts(s.songs, charts, now, previous = s.charts)
+                val removed = s.removedCharts - setOfNotNull(importedChart?.id)
+                val merged = mergeBundledCharts(s.songs, charts, now, previous = s.charts, removed = removed)
                 added = merged.added
                 linked = merged.linked
                 revised = merged.revised
-                s.copy(songs = merged.songs, charts = chartsById)
+                s.copy(songs = merged.songs, charts = chartsById, removedCharts = removed)
             }
             if (!save()) {
                 if (saveBlocked) _messages.send(Message("Couldn't sync, because changes aren't being saved"))
@@ -299,7 +318,6 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
             }
             val unsaved = ChartRepository.saveImported(app, toSave, videos)
             val updated = (revised + found.updated.map { it.id }).size
-            val importedChart = picked?.let { p -> runCatching { withContext(Dispatchers.IO) { p.open().use(SongPackage::readSong) } }.getOrNull() }
             _messages.send(
                 Message(
                     when {
@@ -435,7 +453,7 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
             // Read the state inside the lock so the last write always holds the newest data.
             val snapshot = _state.value
             if (!snapshot.loaded || saveBlocked) return@withLock false
-            val data = RepertoireData(songs = snapshot.songs, today = snapshot.plan)
+            val data = RepertoireData(songs = snapshot.songs, today = snapshot.plan, removedCharts = snapshot.removedCharts)
             try {
                 writeAtomically(BackupFormat.json.encodeToString(RepertoireData.serializer(), data).toByteArray())
                 true
