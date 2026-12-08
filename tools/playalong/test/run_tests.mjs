@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { KNOWN_CHORDS, exportChart, probe, readChart, validateChart } from '../lib.mjs';
+import { KNOWN_CHORDS, exportChart, probe, readChart, readSongFile, validateChart, writeSongFile } from '../lib.mjs';
 import { publishOutputs, publishVideo, withOverlay } from '../render_song.mjs';
 
 const TEST = path.dirname(fileURLToPath(import.meta.url));
@@ -273,6 +273,33 @@ test('export-chart drops lyrics and local paths', () => {
   assert.deepEqual(readChart(at('app.json')), example);
   fails(cli('export-chart', file, '--out', at('app.json')), /already exists/);
   fails(cli('export-chart', file, '--out', file, '--force'), /replace the source/);
+});
+
+test('pack makes the song file the app imports, the same every time', () => {
+  // The app's SongPackageTest imports this very file.
+  ok(cli('pack', EXAMPLE, '--out', at('example.fretwise')));
+  assert.deepEqual(fs.readFileSync(at('example.fretwise')), fs.readFileSync(path.join(TOOLS, 'examples/campfire_cadence.fretwise')));
+  assert.deepEqual(readSongFile(at('example.fretwise')), { song: exportChart(example), videoBytes: 0 });
+  ok(cli('validate', at('example.fretwise')));
+  fails(cli('pack', EXAMPLE, '--out', at('example.fretwise')), /already exists/);
+  fails(cli('pack', EXAMPLE, '--out', at('example.zip')), /must end in .fretwise/);
+  fails(cli('pack', write('linked.json', { ...example, link: 'javascript:alert(1)' }), '--out', at('linked.fretwise')), /link must be/);
+  fails(cli('pack', path.join(REPO, 'app/src/main/assets/charts/mine.json'), '--out', at('mine.fretwise')), /built into the app/);
+  fails(cli('pack', EXAMPLE, '--video', write('fake.mp4', 'not a video'), '--out', at('fake.fretwise')), /don't match|ffprobe failed/);
+  assert.equal(fs.existsSync(at('fake.fretwise')) || fs.existsSync(at('fake.fretwise.part')), false);
+});
+
+test('a song file holds its video unchanged, with checksums any zip tool accepts', () => {
+  const video = at('video.bin');
+  fs.writeFileSync(video, Buffer.from(Array.from({ length: 3_000_000 }, (_, i) => (i * 31) & 0xff)));
+  const linked = { ...example, link: 'https://example.com/campfire' };
+  writeSongFile(linked, video, at('with-video.fretwise'));
+  assert.deepEqual(readSongFile(at('with-video.fretwise')), { song: exportChart(linked), videoBytes: 3_000_000 });
+  const check = `import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+assert z.testzip() is None and z.namelist() == ['song.json', 'video.mp4'], z.namelist()
+assert z.read('video.mp4') == open(sys.argv[2], 'rb').read()`;
+  ok(sh(PYTHON, ['-c', check, at('with-video.fretwise'), video]));
 });
 
 test('render refuses bad ids, existing videos, short media and broken media, and leaves nothing behind', () => {

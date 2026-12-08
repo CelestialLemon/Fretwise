@@ -85,6 +85,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.celestiallemon.tuner.playalong.SongPackage
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -130,6 +131,10 @@ class RepertoireActions(
     val openStrumming: () -> Unit = {},
     val openPlayAlong: (Song) -> Unit = {},
     val setVideoFolder: (android.net.Uri) -> Unit = {},
+    /** Imports a song file (or chart) the user picked. */
+    val importSongFile: (android.net.Uri) -> Unit = {},
+    /** Writes a song's song file to where the user chose. */
+    val exportSongFile: (Song, android.net.Uri) -> Unit = { _, _ -> },
     val importBundled: () -> Unit = {},
 )
 
@@ -169,6 +174,8 @@ fun RepertoireScreen(
     var detailId by rememberSaveable { mutableStateOf(initiallyOpenSong) }
     var editId by rememberSaveable { mutableStateOf<String?>(null) }
     var adding by rememberSaveable { mutableStateOf(false) }
+    var typing by rememberSaveable { mutableStateOf(false) }
+    var exportingId by rememberSaveable { mutableStateOf<String?>(null) }
     var swapLevel by rememberSaveable { mutableStateOf<Level?>(null) }
     var collapsed by rememberSaveable { mutableStateOf(setOf<Level>()) }
 
@@ -180,6 +187,15 @@ fun RepertoireScreen(
     }
     val folderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let(actions.setVideoFolder)
+    }
+    // Song files have no registered type, so the picker shows every file; the app checks the name.
+    val songFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(actions.importSongFile)
+    }
+    val exportSongLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(SongPackage.MIME_TYPE)) { uri ->
+        val song = state.song(exportingId)
+        exportingId = null
+        if (uri != null && song != null) actions.exportSongFile(song, uri)
     }
 
     val list = rememberLazyListState()
@@ -214,6 +230,7 @@ fun RepertoireScreen(
                         videoFolderName = state.videoFolderName,
                         onSetVideoFolder = { folderLauncher.launch(null) },
                         onImportBundled = actions.importBundled,
+                        onImportSongFile = { songFileLauncher.launch(arrayOf("*/*")) },
                         onExport = { exportLauncher.launch("fretwise-backup-${state.today}.json") },
                         onImport = { importLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/*")) },
                     )
@@ -336,20 +353,31 @@ fun RepertoireScreen(
                 detailId = null
                 actions.openPlayAlong(song)
             },
+            onExport = {
+                exportingId = song.id
+                exportSongLauncher.launch(SongPackage.fileName(song.title))
+            },
         )
     }
-    if (adding || editId != null) {
+    if (adding) {
+        AddSongSheet(
+            onImport = { songFileLauncher.launch(arrayOf("*/*")) },
+            onType = { typing = true },
+            onDismiss = { adding = false },
+        )
+    }
+    if (typing || editId != null) {
         val editing = state.song(editId)
         SongFormSheet(
             initial = editing?.let { SongDraft(it.title, it.artist, it.bpm, it.notes, it.link) } ?: SongDraft(),
             isNew = editing == null,
             onDismiss = {
-                adding = false
+                typing = false
                 editId = null
             },
             onSave = { draft ->
                 if (editing == null) actions.add(draft) else actions.edit(editing.id, draft)
-                adding = false
+                typing = false
                 editId = null
             },
         )
@@ -476,6 +504,7 @@ private fun BackupMenu(
     videoFolderName: String?,
     onSetVideoFolder: () -> Unit,
     onImportBundled: () -> Unit,
+    onImportSongFile: () -> Unit,
     onExport: () -> Unit,
     onImport: () -> Unit,
 ) {
@@ -505,6 +534,14 @@ private fun BackupMenu(
                 onClick = {
                     open = false
                     onSetVideoFolder()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Import song file") },
+                leadingIcon = { Icon(Icons.Rounded.Add, null) },
+                onClick = {
+                    open = false
+                    onImportSongFile()
                 },
             )
             DropdownMenuItem(

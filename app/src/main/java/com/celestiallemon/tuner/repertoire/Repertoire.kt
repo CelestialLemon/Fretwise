@@ -172,6 +172,7 @@ private fun Song.withChart(chart: SongChart, previous: SongChart?): Song {
         keyLabel = merge(keyLabel, keyLabel.isBlank()) { it.keyLabel },
         timeSig = merge(timeSig, timeSig.isBlank()) { it.timeSig },
         chords = merge(chords, chords.isEmpty()) { it.chords },
+        link = link.ifBlank { chart.link },
         syncedChart = new,
     )
 }

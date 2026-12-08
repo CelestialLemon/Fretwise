@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 /** Where song workspaces and rendered videos live. Outside git, because they hold copyrighted media. */
 export const HOME = process.env.FRETWISE_PLAYALONG_HOME || path.join(os.homedir(), '.local/share/fretwise-playalong');
@@ -17,8 +18,10 @@ export const BEATS_PER_BAR = { '2/4': 2, '3/4': 3, '4/4': 4, '6/8': 6 };
 /** An expected problem: the CLI prints its message without a stack trace. */
 export class UserError extends Error {}
 
+/** Reads a chart, or the chart inside a song file (`.fretwise`). */
 export function readChart(file) {
   try {
+    if (file.toLowerCase().endsWith(SONG_FILE_EXTENSION)) return readSongFile(file).song;
     return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (e) {
     throw new UserError(`Can't read chart ${file}: ${e.message}`);
@@ -125,6 +128,11 @@ export function validateChart(chart, { strictChords = false } = {}) {
     warnings.push('no loops, so the app offers no ready-made chord changes for this song');
   }
 
+  // The app opens it, so only a web page will do.
+  if (chart.link !== undefined && chart.link !== '' && !(typeof chart.link === 'string' && /^https?:\/\//.test(chart.link))) {
+    errors.push('link must be a web address starting with https://');
+  }
+
   if (chart.beatPoints !== undefined) {
     if (!Array.isArray(chart.beatPoints)) errors.push('beatPoints must be a list');
     else chart.beatPoints.forEach((p, i, all) => {
@@ -183,7 +191,121 @@ export function exportChart(chart) {
   out.events = chart.events.map(e => pick(e, ['c', 'b', 'n', 'section', 'strum', 'letRing']));
   if (chart.beatPoints?.length) out.beatPoints = chart.beatPoints.map(p => pick(p, ['t', 'b']));
   if (chart.loops?.length) out.loops = chart.loops.map(l => pick(l, ['name', 'chords']));
+  if (chart.link) out.link = chart.link;
   return out;
+}
+
+/**
+ * A Fretwise song file is a zip holding `song.json` (the app chart plus `"fretwise": 1`) and, optionally, `video.mp4`.
+ * The app's SongPackage.kt reads and writes the same thing.
+ */
+export const SONG_FILE_EXTENSION = '.fretwise';
+export const SONG_FILE_FORMAT = 1;
+// Every entry gets the same time (1980-01-01), so packing the same song twice gives the same file.
+const DOS_DATE = (1 << 5) | 1;
+const MAX_ZIP_ENTRY = 0xffffffff;
+
+/**
+ * Writes the song file for [chart] (and the video at [videoPath], if given) to [out], through a temp file. The video is
+ * stored as is, without compression: it doesn't compress, and the phone reads it back faster.
+ */
+export function writeSongFile(chart, videoPath, out) {
+  const song = Buffer.from(`${JSON.stringify({ fretwise: SONG_FILE_FORMAT, ...exportChart(chart) }, null, 2)}\n`);
+  const entries = [{ name: 'song.json', size: song.length, crc: zlib.crc32(song), write: fd => fs.writeSync(fd, song) }];
+  if (videoPath) {
+    const size = fs.statSync(videoPath).size;
+    if (size > MAX_ZIP_ENTRY) throw new UserError(`${videoPath} is over 4 GB, too large for a song file`);
+    let crc = 0;
+    forEachChunk(videoPath, chunk => { crc = zlib.crc32(chunk, crc); });
+    entries.push({ name: 'video.mp4', size, crc, write: fd => forEachChunk(videoPath, chunk => fs.writeSync(fd, chunk)) });
+  }
+  const temp = `${out}.part`;
+  const fd = fs.openSync(temp, 'w');
+  try {
+    let offset = 0;
+    const central = [];
+    for (const e of entries) {
+      const name = Buffer.from(e.name);
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt16LE(DOS_DATE, 12);
+      local.writeUInt32LE(e.crc, 14);
+      local.writeUInt32LE(e.size, 18);
+      local.writeUInt32LE(e.size, 22);
+      local.writeUInt16LE(name.length, 26);
+      fs.writeSync(fd, local);
+      fs.writeSync(fd, name);
+      e.write(fd);
+      const header = Buffer.alloc(46);
+      header.writeUInt32LE(0x02014b50, 0);
+      header.writeUInt16LE(20, 4);
+      header.writeUInt16LE(20, 6);
+      header.writeUInt16LE(DOS_DATE, 14);
+      header.writeUInt32LE(e.crc, 16);
+      header.writeUInt32LE(e.size, 20);
+      header.writeUInt32LE(e.size, 24);
+      header.writeUInt16LE(name.length, 28);
+      header.writeUInt32LE(offset, 42);
+      central.push(header, name);
+      offset += local.length + name.length + e.size;
+      if (offset > MAX_ZIP_ENTRY) throw new UserError('The song file would be over 4 GB');
+    }
+    const directory = Buffer.concat(central);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(entries.length, 8);
+    end.writeUInt16LE(entries.length, 10);
+    end.writeUInt32LE(directory.length, 12);
+    end.writeUInt32LE(offset, 16);
+    fs.writeSync(fd, directory);
+    fs.writeSync(fd, end);
+    fs.fsyncSync(fd);
+  } catch (e) {
+    fs.closeSync(fd);
+    fs.rmSync(temp, { force: true });
+    throw e;
+  }
+  fs.closeSync(fd);
+  fs.renameSync(temp, out);
+}
+
+function forEachChunk(file, use) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(1 << 20);
+    for (let n; (n = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0;) use(buffer.subarray(0, n));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Reads a song file's song, and the size of its video (0 if none), from its zip directory. Stored and deflated entries
+ * both work, since the app deflates `song.json`.
+ */
+export function readSongFile(file) {
+  const zip = fs.readFileSync(file);
+  const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (end < 0) throw new UserError(`${file} isn't a song file`);
+  const count = zip.readUInt16LE(end + 10);
+  let at = zip.readUInt32LE(end + 16);
+  const entries = {};
+  for (let i = 0; i < count; i++) {
+    if (zip.readUInt32LE(at) !== 0x02014b50) throw new UserError(`${file} is damaged`);
+    const nameLength = zip.readUInt16LE(at + 28);
+    const name = zip.toString('utf8', at + 46, at + 46 + nameLength);
+    entries[name] = { method: zip.readUInt16LE(at + 10), compressed: zip.readUInt32LE(at + 20), size: zip.readUInt32LE(at + 24), local: zip.readUInt32LE(at + 42) };
+    at += 46 + nameLength + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32);
+  }
+  const entry = entries['song.json'];
+  if (!entry) throw new UserError(`${file} has no song.json`);
+  const start = entry.local + 30 + zip.readUInt16LE(entry.local + 26) + zip.readUInt16LE(entry.local + 28);
+  const data = zip.subarray(start, start + entry.compressed);
+  const song = JSON.parse((entry.method === 8 ? zlib.inflateRawSync(data) : data).toString('utf8'));
+  if (song.fretwise !== SONG_FILE_FORMAT) throw new UserError(`${file} is a song file of format ${song.fretwise}, not ${SONG_FILE_FORMAT}`);
+  delete song.fretwise;
+  return { song, videoBytes: entries['video.mp4']?.size ?? 0 };
 }
 
 /** Runs a command to completion and returns its stdout. Any failure throws, with the end of stderr. */

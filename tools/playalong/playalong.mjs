@@ -7,7 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  BEATS_PER_BAR, HOME, UserError, exportChart, ffmpeg, findChrome, onPath, probe, readChart, run, validateChart, validateMedia,
+  BEATS_PER_BAR, HOME, SONG_FILE_EXTENSION, UserError, exportChart, ffmpeg, findChrome, onPath, probe, readChart, run, validateChart,
+  validateMedia, writeSongFile,
 } from './lib.mjs';
 import { renderCommand, runMain } from './render_song.mjs';
 
@@ -28,6 +29,9 @@ const USAGE = `Usage: playalong.mjs <command>
                                  Render the play-along video from the song's video or audio
   export-chart <chart.json> --out <app-chart.json> [--force]
                                  Write the chart the app needs, without lyrics or local paths
+  pack <chart.json> [--video <video.mp4>] --out <song.fretwise> [--force]
+                                 Make a song file: the chart and video in one file, to share or import
+                                 in the app (Add song → Import a song file)
   push <chart.json> <video.mp4> [--serial <id>] [--dry-run] [--force] [--package <name>]
                                  Copy the pair to a phone over adb
 
@@ -198,6 +202,26 @@ function exportCommand(args) {
   console.log(`Wrote ${values.out}`);
 }
 
+function pack(args) {
+  const { values, positionals: [file] } = parse(args, ['chart.json'], {
+    video: { type: 'string' }, out: { type: 'string' }, force: { type: 'boolean', default: false },
+  });
+  if (!values.out) throw new UserError('--out is required');
+  if (!values.out.toLowerCase().endsWith(SONG_FILE_EXTENSION)) throw new UserError(`--out must end in ${SONG_FILE_EXTENSION}, so the app knows it`);
+  const chart = readFinishedChart(file);
+  if (fs.existsSync(path.join(REPO, 'app/src/main/assets/charts', `${chart.id}.json`))) {
+    throw new UserError(`"${chart.id}" is built into the app, which would reject this song. Choose another id.`);
+  }
+  if (values.video) {
+    const errors = validateMedia(chart, values.video);
+    if (errors.length) throw new UserError(`The chart and video don't match:\n- ${errors.join('\n- ')}`);
+  }
+  if (fs.existsSync(values.out) && !values.force) throw new UserError(`${values.out} already exists. Pass --force to replace it.`);
+  fs.mkdirSync(path.dirname(path.resolve(values.out)), { recursive: true });
+  writeSongFile(chart, values.video, values.out);
+  console.log(`Wrote ${values.out}${values.video ? '' : ', without a video'}`);
+}
+
 function push(args) {
   const { values, positionals: [file, video] } = parse(args, ['chart.json', 'video.mp4'], {
     serial: { type: 'string' }, package: { type: 'string' },
@@ -225,7 +249,7 @@ function push(args) {
   }
 }
 
-const COMMANDS = { doctor, analyze, validate, render: renderCommand, 'export-chart': exportCommand, push };
+const COMMANDS = { doctor, analyze, validate, render: renderCommand, 'export-chart': exportCommand, pack, push };
 const [command, ...rest] = process.argv.slice(2);
 runMain(async () => {
   if (!command || ['help', '--help', '-h'].includes(command) || rest.includes('--help')) return console.log(USAGE);

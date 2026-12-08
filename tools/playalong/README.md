@@ -99,6 +99,7 @@ Fix the copy by ear, using a chord sheet if you have one, in this order:
 | `outputFilename` | Name of the rendered `.mp4` |
 | `events` | `{"c": chord, "b": start beat, "n": beats}`, plus optional `section`, `strum` and `letRing`. Beat 0 is bar 1; `"N.C."` is no chord |
 | `loops` | Optional `[{"name": "Chorus", "chords": ["C", "G", "Am", "F"]}]`: chord changes to practice, one chord per beat. 2 to 16 chords, at least two different, all from `events`; repeat a chord to hold it. `validate` warns when there are none |
+| `link` | Optional web page for the song (`https://…`), e.g. its video or a tab. Fills the song's link in the app if it has none |
 | `beatPoints` | Optional `[{"t": seconds, "b": beat}, ...]` for a tempo that changes |
 | `lyrics` | Optional, video only: `[{"startSec", "endSec", "text", "soft"}]`. Never leaves your computer except inside the video |
 | `videoPath`, `videoLayout`, `videoShiftY`, `ppb`, `beatsPerDot`, `strumPatterns`, `customChords` | Video only. `videoLayout` is `widescreen` (default), `square` or `full_noshift`; `ppb` is pixels per beat |
@@ -132,11 +133,25 @@ tools/playalong/playalong.mjs validate "$W/my_song.json" --media "$PA/output/My 
 tools/playalong/playalong.mjs export-chart "$W/my_song.json" --out "$W/app/my_song.json"
 ```
 
-The exported chart has no lyrics and no local paths. You only need it for options B and C below; `push` makes its own.
+The exported chart has no lyrics and no local paths. You only need it for options C and D below; `pack` and `push` make their own.
 
 ### 5. Put it on the phone
 
-**Option A: USB or wireless debugging.**
+**Option A: a song file.** One file with the chart and the video, the way songs are meant to reach the app:
+
+```
+tools/playalong/playalong.mjs pack "$W/my_song.json" --video "$PA/output/My Song (Play-Along).mp4" --out "$PA/output/My Song.fretwise"
+```
+
+Copy `My Song.fretwise` to the phone any way you like (USB, a cloud drive, a message to yourself), then in Fretwise:
+**Practice → Add song → Import a song file**, or **⋮ → Import song file**. The app unpacks the video into its own
+videos folder, so the file can be deleted afterwards. A song file left in the **⋮ → Video folder** is imported on
+**Sync** too. In the app, **Save as song file** on a song's sheet makes the same file again, with its video, to move it
+to another phone. A song file holds the video, so it's covered by the rule below: keep it off git and anything public.
+Format: a zip of `song.json` (the exported chart plus `"fretwise": 1`) and an optional `video.mp4`;
+[`examples/campfire_cadence.fretwise`](examples/campfire_cadence.fretwise) is the example chart packed without one.
+
+**Option B: USB or wireless debugging.**
 
 ```
 tools/playalong/playalong.mjs push "$W/my_song.json" "$PA/output/My Song (Play-Along).mp4" --serial <id> --dry-run
@@ -148,9 +163,9 @@ without `--force`, and never touches your repertoire. `adb devices` lists serial
 
 The dry run checks that Fretwise is installed (`pm path`), not that it's a build that can import charts. You know it is when
 Sync's message at the bottom of the screen counts the new song, and the song appears in your list. If it says nothing is new,
-install a current build once (option C) and sync again.
+install a current build once (option D) and sync again.
 
-**Option B: no computer connection.** Copy the video and the exported `my_song.json` into the folder you chose in
+**Option C: chart and video separately.** Copy the video and the exported `my_song.json` into the folder you chose in
 **⋮ → Video folder**, any way you like. Then **⋮ → Sync play-along songs**. Drafts are skipped. If a song is in both this folder and the one
 `push` copies to, the app uses the newer chart, and the video next to it.
 
@@ -158,7 +173,7 @@ To correct a song later, change the chart, keep its `id`, `title` and `artist`, 
 Levels, practice history and anything you edited in the app are kept. Sync adds back songs you deleted from your list, as it
 always has for the built-in ones.
 
-**Option C: a new APK.** Only for changes to the app itself, or to build a chart into `app/src/main/assets/charts/`.
+**Option D: a new APK.** Only for changes to the app itself, or to build a chart into `app/src/main/assets/charts/`.
 An update only installs over an app signed with the same key, so check first:
 
 ```

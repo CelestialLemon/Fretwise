@@ -1,0 +1,197 @@
+package com.celestiallemon.tuner
+
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.celestiallemon.tuner.playalong.ChartLoop
+import com.celestiallemon.tuner.playalong.ChartRepository
+import com.celestiallemon.tuner.playalong.ChartScan
+import com.celestiallemon.tuner.playalong.ChartSource
+import com.celestiallemon.tuner.playalong.ChordEvent
+import com.celestiallemon.tuner.playalong.PickedFile
+import com.celestiallemon.tuner.playalong.RejectedChart
+import com.celestiallemon.tuner.playalong.SongChart
+import com.celestiallemon.tuner.playalong.SongPackage
+import com.celestiallemon.tuner.repertoire.Level
+import com.celestiallemon.tuner.repertoire.Song
+import com.celestiallemon.tuner.repertoire.mergeBundledCharts
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/** Song files (`.fretwise`): one file with a song's chart and video, to import, sync and share. */
+@RunWith(AndroidJUnit4::class)
+@Config(application = Application::class, sdk = [36])
+class SongPackageTest {
+    private val app = ApplicationProvider.getApplicationContext<Application>()
+    private val videosDir = app.getExternalFilesDir("videos")!!
+
+    private val chart = SongChart(
+        id = "campfire",
+        title = "Campfire",
+        artist = "Nobody",
+        capoLabel = "Capo 3",
+        bpm = 100.0,
+        durationSec = 20.0,
+        outputFilename = "Campfire.mp4",
+        events = listOf(ChordEvent("G", 0.0, 4.0, section = "Verse", strum = "soft4"), ChordEvent("C", 4.0, 4.0)),
+        loops = listOf(ChartLoop("Verse", listOf("G", "C"))),
+        link = "https://example.com/campfire",
+    )
+    private val video = ByteArray(300_000) { (it * 31).toByte() }
+
+    private fun pack(chart: SongChart, video: ByteArray? = this.video): ByteArray =
+        ByteArrayOutputStream().also { SongPackage.write(it, chart, video?.let(::ByteArrayInputStream)) }.toByteArray()
+
+    private fun scan(picked: List<PickedFile> = emptyList(), songs: List<Song> = emptyList()): ChartScan =
+        runBlocking { ChartRepository.scanExternalCharts(app, null, songs, picked) }
+
+    private fun sync(picked: List<PickedFile> = emptyList()): ChartScan = scan(picked).also {
+        assertEquals(emptyList<RejectedChart>(), runBlocking { ChartRepository.saveImported(app, it.toSave, it.videos) })
+    }
+
+    @Test
+    fun aSongFileBringsItsChartAndVideoAndIsUnpackedOnlyOnce() {
+        File(videosDir, "campfire.fretwise").writeBytes(pack(chart))
+        assertEquals(listOf(chart), sync().result.added)
+        val loaded = ChartRepository.loadByIdWithSource(app, "campfire")!!
+        assertEquals(chart, loaded.chart)
+        assertEquals(ChartSource.AppVideos, loaded.source)
+        assertArrayEquals(video, File(videosDir, "Campfire.mp4").readBytes())
+        assertFalse("No temp file is left", File(videosDir, "Campfire.mp4.part").exists())
+
+        // The next sync finds nothing to do, and doesn't copy the video again.
+        val again = sync()
+        assertEquals(emptyList<SongChart>(), again.result.added + again.result.updated)
+        assertEquals(emptyList<Any>(), again.videos)
+
+        // A video that went missing comes back from the song file.
+        File(videosDir, "Campfire.mp4").delete()
+        assertEquals(1, sync().videos.size)
+        assertArrayEquals(video, File(videosDir, "Campfire.mp4").readBytes())
+    }
+
+    @Test
+    fun aRevisedSongFileReplacesTheChartAndVideo() {
+        File(videosDir, "campfire.fretwise").writeBytes(pack(chart))
+        sync()
+        val revised = chart.copy(bpm = 104.0)
+        val newVideo = ByteArray(1_000) { 7 }
+        File(videosDir, "campfire.fretwise").writeBytes(pack(revised, newVideo))
+        assertEquals(listOf(revised), sync().result.updated)
+        assertArrayEquals(newVideo, File(videosDir, "Campfire.mp4").readBytes())
+    }
+
+    @Test
+    fun aPickedSongFileIsImportedFromWhereverItIs() {
+        val bytes = pack(chart)
+        val result = sync(listOf(PickedFile("Campfire.fretwise") { ByteArrayInputStream(bytes) })).result
+        assertEquals(listOf(chart), result.added)
+        assertArrayEquals(video, File(videosDir, "Campfire.mp4").readBytes())
+        // And a song file without a video still brings the song.
+        val noVideo = chart.copy(id = "quiet", title = "Quiet", outputFilename = "Quiet.mp4")
+        val quiet = pack(noVideo, video = null)
+        assertEquals(listOf(noVideo), sync(listOf(PickedFile("Quiet.fretwise") { ByteArrayInputStream(quiet) })).result.added)
+        assertFalse(File(videosDir, "Quiet.mp4").exists())
+    }
+
+    @Test
+    fun aBuiltInSongsFileBringsJustItsVideo() {
+        // Saved on one phone, imported on another: the app already has the chart, but not the video.
+        val mine = ChartRepository.loadBundled(app).single { it.id == "mine" }
+        val bytes = pack(mine)
+        val scan = sync(listOf(PickedFile("Mine.fretwise") { ByteArrayInputStream(bytes) }))
+        assertEquals(emptyList<RejectedChart>(), scan.result.rejected)
+        assertEquals(emptyList<SongChart>(), scan.result.added + scan.result.updated + ChartRepository.loadImported(app))
+        assertArrayEquals(video, File(videosDir, mine.outputFilename).readBytes())
+        // Once it's there, it isn't copied again.
+        assertEquals(emptyList<Any>(), scan(listOf(PickedFile("Mine.fretwise") { ByteArrayInputStream(bytes) })).videos)
+    }
+
+    @Test
+    fun brokenOrForeignFilesAreRejectedWithAReason() {
+        fun zip(vararg entries: Pair<String, ByteArray>) = ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { z -> entries.forEach { (name, data) -> z.putNextEntry(ZipEntry(name)); z.write(data); z.closeEntry() } }
+        }.toByteArray()
+        val songJson = { c: SongChart, format: Int -> """{"fretwise":$format,${SongChart.json.encodeToString(SongChart.serializer(), c).drop(1)}""".toByteArray() }
+        val files = mapOf(
+            "garbage.fretwise" to "not a zip at all".toByteArray(),
+            "empty.fretwise" to zip("readme.txt" to "hi".toByteArray()),
+            "future.fretwise" to zip("song.json" to songJson(chart, SongPackage.FORMAT + 1)),
+            "plain.fretwise" to zip("song.json" to SongChart.json.encodeToString(SongChart.serializer(), chart).toByteArray()),
+            "escape.fretwise" to pack(chart.copy(outputFilename = "../evil.mp4")),
+            "script.fretwise" to pack(chart.copy(link = "javascript:alert(1)")),
+        )
+        val reasons = files.map { (name, bytes) -> PickedFile(name) { ByteArrayInputStream(bytes) } }
+            .flatMap { scan(listOf(it)).result.rejected }
+            .associate { it.fileName to it.reason }
+        assertEquals(
+            mapOf(
+                "garbage.fretwise" to "it has no song in it",
+                "empty.fretwise" to "it has no song in it",
+                "future.fretwise" to "it needs a newer version of Fretwise",
+                "plain.fretwise" to "it isn't a Fretwise song file",
+                "escape.fretwise" to "invalid video filename",
+                "script.fretwise" to "invalid link",
+            ),
+            reasons,
+        )
+        // Nothing was written.
+        assertTrue(videosDir.listFiles().orEmpty().none { it.name.endsWith(".mp4") || it.name.endsWith(".part") })
+    }
+
+    @Test
+    fun entriesCanNeverChooseWhereAVideoGoes() {
+        val bytes = ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { z ->
+                z.putNextEntry(ZipEntry("song.json"))
+                z.write("""{"fretwise":1,${SongChart.json.encodeToString(SongChart.serializer(), chart).drop(1)}""".toByteArray())
+                z.putNextEntry(ZipEntry("../../escape.mp4"))
+                z.write(byteArrayOf(1, 2, 3))
+                z.putNextEntry(ZipEntry("video.mp4"))
+                z.write(video)
+            }
+        }.toByteArray()
+        sync(listOf(PickedFile("tricky.fretwise") { ByteArrayInputStream(bytes) }))
+        assertArrayEquals(video, File(videosDir, "Campfire.mp4").readBytes())
+        assertFalse(File(videosDir.parentFile!!.parentFile, "escape.mp4").exists())
+    }
+
+    @Test
+    fun theLinkReachesTheSongWithoutReplacingOneTheUserTypedIn() {
+        val added = mergeBundledCharts(emptyList(), listOf(chart), 1_000L).songs.single()
+        assertEquals("https://example.com/campfire", added.link)
+        val mine = Song(id = "1", title = "Campfire", artist = "Nobody", link = "https://my.tabs/campfire", level = Level.L1, levelSince = 0, addedAt = 0)
+        assertEquals("https://my.tabs/campfire", mergeBundledCharts(listOf(mine), listOf(chart), 1_000L).songs.single().link)
+    }
+
+    @Test
+    fun aSongFileReadsBackAsTheSameChart() {
+        val bytes = pack(chart)
+        assertEquals(chart, SongPackage.readSong(ByteArrayInputStream(bytes)))
+        val out = ByteArrayOutputStream()
+        assertTrue(SongPackage.copyVideo(ByteArrayInputStream(bytes), out))
+        assertArrayEquals(video, out.toByteArray())
+        assertEquals("AC DC Back in Black.fretwise", SongPackage.fileName("AC/DC Back in Black"))
+        assertEquals("song.fretwise", SongPackage.fileName(" ?* "))
+    }
+
+    @Test
+    fun theToolsExampleSongFileImports() {
+        // tools/playalong/examples/campfire_cadence.fretwise is what `playalong.mjs pack` makes of the example chart.
+        val packed = File("../tools/playalong/examples/campfire_cadence.fretwise").readBytes()
+        val expected = SongChart.decode(File("../tools/playalong/examples/campfire_cadence.json").readText())
+        val result = sync(listOf(PickedFile("campfire_cadence.fretwise") { ByteArrayInputStream(packed) })).result
+        assertEquals(listOf(expected), result.added)
+    }
+}
