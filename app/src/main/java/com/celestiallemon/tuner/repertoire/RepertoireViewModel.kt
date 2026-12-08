@@ -38,7 +38,7 @@ data class RepertoireUiState(
     val today: LocalDate = LocalDate.now(),
     val plan: DayPlan = DayPlan(LocalDate.now().toString(), emptyMap()),
     /** A parsed backup waiting for the user to confirm it should replace everything. */
-    val pendingImport: List<Song>? = null,
+    val pendingImport: RepertoireData? = null,
     /** Bundled and imported play-along charts indexed by [SongChart.id]. */
     val charts: Map<String, SongChart> = emptyMap(),
     /** Display name of the user's selected video folder, if any. */
@@ -124,7 +124,7 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
                     plan = planDay(today, data.songs, data.today),
                     charts = chartMap,
                     videoFolderName = folderName,
-                    removedCharts = data.removedCharts,
+                    removedCharts = data.removedCharts - linkedCharts(data.songs),
                 )
             }
             if (seeded) persist()
@@ -188,13 +188,17 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
         val song = _state.value.song(id) ?: return
         val index = _state.value.songs.indexOf(song)
         // Remember a play-along song's chart, or the next sync would add the song straight back.
-        val chartId = song.chartId?.takeIf { it.isNotBlank() && it !in _state.value.removedCharts }
-        update { it.copy(songs = it.songs - song, removedCharts = it.removedCharts + listOfNotNull(chartId)) }
+        val chartId = song.chartId?.takeIf(String::isNotBlank)
+        val others = _state.value.songs.mapTo(mutableSetOf()) { it.id } - song.id
+        // Another song still linked to the chart keeps it.
+        update { it.copy(songs = it.songs - song, removedCharts = it.removedCharts + listOfNotNull(chartId) - linkedCharts(it.songs - song)) }
         _messages.trySend(
             Message("Deleted “${song.title}”") {
                 update { s ->
+                    // A sync or import may have brought the song back already: it mustn't be there twice.
+                    val back = s.songs.any { it.id == song.id || (chartId != null && it.chartId == chartId && it.id !in others) }
                     s.copy(
-                        songs = s.songs.toMutableList().apply { add(index.coerceAtMost(size), song) },
+                        songs = if (back) s.songs else s.songs.toMutableList().apply { add(index.coerceAtMost(size), song) },
                         removedCharts = s.removedCharts - listOfNotNull(chartId).toSet(),
                     )
                 }
@@ -263,12 +267,15 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
      */
     fun importSongFile(uri: Uri) {
         val app = getApplication<Application>()
-        val name = displayName(uri)
-        if (!SongPackage.isPackage(name) && !name.endsWith(".json", ignoreCase = true)) {
-            _messages.trySend(Message("That isn't a Fretwise song file (.fretwise)"))
-            return
+        viewModelScope.launch {
+            // A cloud provider may take a while to answer, so not on the main thread.
+            val name = withContext(Dispatchers.IO) { displayName(uri) }
+            if (!SongPackage.isPackage(name) && !name.endsWith(".json", ignoreCase = true)) {
+                _messages.send(Message("That isn't a Fretwise song file (.fretwise)"))
+                return@launch
+            }
+            sync(PickedFile(name) { app.contentResolver.openInputStream(uri) ?: throw IOException("Can't open $name") })
         }
-        sync(PickedFile(name) { app.contentResolver.openInputStream(uri) ?: throw IOException("Can't open $name") })
     }
 
     private fun displayName(uri: Uri): String = runCatching {
@@ -278,12 +285,18 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/').orEmpty()
 
     private fun sync(picked: PickedFile? = null) = runWhenLoaded {
-        if (isSyncing) return@runWhenLoaded
+        if (isSyncing && picked == null) return@runWhenLoaded
+        val running = syncJob
         syncJob = viewModelScope.launch {
+            // A file picked during a sync is imported right after it.
+            running?.join()
             val app = getApplication<Application>()
-            val (found, charts, toSave, videos) = ChartRepository.scanExternalCharts(app, videoLibrary.folderUri, _state.value.songs, listOfNotNull(picked))
-            found.rejected.firstOrNull { it.fileName == picked?.name }?.let {
-                _messages.send(Message("Couldn't import ${it.fileName}: ${it.reason}"))
+            val scan = ChartRepository.scanExternalCharts(
+                app, videoLibrary.folderUri, _state.value.songs, listOfNotNull(picked), removed = _state.value.removedCharts,
+            )
+            val (found, charts, toSave, videos) = scan
+            if (picked != null && scan.pickedProblem != null) {
+                _messages.send(Message("Couldn't import ${picked.name}: ${scan.pickedProblem}"))
                 return@launch
             }
             if (charts.isEmpty()) {
@@ -292,21 +305,18 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
             }
             val chartsById = charts.associateBy { it.id }
             // Picking a song's file asks for it, even if the user deleted that song before.
-            val importedChart = picked?.let { p ->
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        p.open().use { if (SongPackage.isPackage(p.name)) SongPackage.readSong(it) else SongChart.decode(it.readBytes().decodeToString()) }
-                    }
-                }.getOrNull()
-            }
+            val importedChart = scan.pickedChart
+            val before = _state.value
             val now = System.currentTimeMillis()
             var added = 0
             var linked = 0
             var revised = emptySet<String>()
+            var removed = emptySet<String>()
             // Merge into the state as it is now, so a song ticked off while the files were being read stays ticked.
             updateUnsaved { s ->
-                val removed = s.removedCharts - setOfNotNull(importedChart?.id)
-                val merged = mergeBundledCharts(s.songs, charts, now, previous = s.charts, removed = removed)
+                val merged = mergeBundledCharts(s.songs, charts, now, previous = s.charts, removed = s.removedCharts - setOfNotNull(importedChart?.id))
+                // A song linked by hand to a deleted song's chart takes it back.
+                removed = s.removedCharts - setOfNotNull(importedChart?.id) - linkedCharts(merged.songs)
                 added = merged.added
                 linked = merged.linked
                 revised = merged.revised
@@ -317,14 +327,33 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
                 return@launch
             }
             val unsaved = ChartRepository.saveImported(app, toSave, videos)
-            val updated = (revised + found.updated.map { it.id }).size
+            // Deleted songs aren't in the list, so they're neither counted nor reported as updated.
+            val updated = (revised + found.updated.map { it.id } - removed).size
+            val pickedUnsaved = importedChart?.let { chart -> unsaved.firstOrNull { it.chartId == chart.id } }
+            val id = importedChart?.id
+            if (id != null && pickedUnsaved?.reason == ChartRepository.CHART_NOT_SAVED) {
+                // A folder sync would try again, but nothing will bring the picked file back: undo what it did to the
+                // songs it touched, keeping any practice ticked meanwhile, so they match the chart on the phone.
+                updateUnsaved { s ->
+                    s.copy(
+                        songs = s.songs.mapNotNull { song ->
+                            if (song.chartId != id) return@mapNotNull song
+                            before.song(song.id)?.copy(practiced = song.practiced, level = song.level, levelSince = song.levelSince)
+                        },
+                        charts = before.charts[id]?.let { s.charts + (id to it) } ?: (s.charts - id),
+                        removedCharts = if (id in before.removedCharts) s.removedCharts + id else s.removedCharts,
+                    )
+                }
+                save()
+            }
             _messages.send(
                 Message(
                     when {
-                        picked == null -> syncSummary(charts.size, added, linked, updated, unsaved + found.rejected)
-                        unsaved.any { it.fileName == picked.name } -> "Couldn't import ${picked.name}: ${unsaved.first { it.fileName == picked.name }.reason}"
-                        importedChart != null -> "“${importedChart.title}” is in your practice list"
-                        else -> "Imported ${picked.name}"
+                        picked == null -> syncSummary(charts.count { it.id !in removed }, added, linked, updated, unsaved + found.rejected)
+                        importedChart == null -> "Imported ${picked.name}"
+                        pickedUnsaved?.reason == ChartRepository.CHART_NOT_SAVED -> "Couldn't import ${picked.name}: it ${pickedUnsaved.reason}"
+                        pickedUnsaved != null -> "“${importedChart.title}” is in your practice list, but ${pickedUnsaved.reason}"
+                        else -> "“${importedChart.title}” is in your practice list"
                     },
                 ),
             )
@@ -334,7 +363,11 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     private fun syncSummary(total: Int, added: Int, linked: Int, updated: Int, rejected: List<RejectedChart>): String {
         val changes = listOf("added" to added, "linked" to linked, "updated" to updated).filter { (_, n) -> n > 0 }
         val summary = if (changes.isEmpty()) {
-            "All $total play-along songs are already in your practice list"
+            when (total) {
+                0 -> "No play-along songs to add"
+                1 -> "The play-along song is already in your practice list"
+                else -> "All $total play-along songs are already in your practice list"
+            }
         } else {
             changes.joinToString(", ") { (verb, n) -> "$verb $n" }.replaceFirstChar(Char::uppercase) +
                 " play-along ${plural(added + linked + updated)}"
@@ -350,11 +383,12 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
 
     fun export(uri: Uri) = runWhenLoaded {
         val songs = _state.value.songs
+        val removed = _state.value.removedCharts
         viewModelScope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!.use {
-                        it.write(BackupFormat.encode(songs).toByteArray())
+                        it.write(BackupFormat.encode(songs, removed).toByteArray())
                     }
                 }
             }
@@ -402,10 +436,10 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     val text = getApplication<Application>().contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
-                    BackupFormat.decode(text)
+                    BackupFormat.decodeData(text)
                 }
             }
-            result.onSuccess { songs -> _state.update { it.copy(pendingImport = songs) } }
+            result.onSuccess { data -> _state.update { it.copy(pendingImport = data) } }
             result.onFailure { e ->
                 _messages.send(Message((e as? IllegalArgumentException)?.message ?: "Couldn't read that file"))
             }
@@ -413,8 +447,17 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun confirmImport() = runWhenLoaded {
-        val songs = _state.value.pendingImport ?: return@runWhenLoaded
-        update { it.copy(songs = songs, pendingImport = null, plan = DayPlan(it.today.toString(), emptyMap())) }
+        val backup = _state.value.pendingImport ?: return@runWhenLoaded
+        val songs = backup.songs
+        update {
+            it.copy(
+                songs = songs,
+                // Songs deleted here or in the backup stay deleted, unless the backup has them.
+                removedCharts = it.removedCharts + backup.removedCharts - linkedCharts(songs),
+                pendingImport = null,
+                plan = DayPlan(it.today.toString(), emptyMap()),
+            )
+        }
         _messages.trySend(Message("Restored ${songs.size} ${plural(songs.size)}"))
     }
 
@@ -489,4 +532,6 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun plural(n: Int) = if (n == 1) "song" else "songs"
+
+    private fun linkedCharts(songs: List<Song>) = songs.mapNotNullTo(mutableSetOf()) { it.chartId?.takeIf(String::isNotBlank) }
 }

@@ -86,6 +86,7 @@ import com.celestiallemon.tuner.practice.DrillPhase
 import com.celestiallemon.tuner.practice.MaxChordChanges
 import com.celestiallemon.tuner.practice.PracticePlayhead
 import com.celestiallemon.tuner.practice.changesIn
+import com.celestiallemon.tuner.practice.moveChordAt
 import com.celestiallemon.tuner.practice.chordDrillFrame
 import com.celestiallemon.tuner.practice.isPlayableLoop
 
@@ -177,13 +178,16 @@ private fun DrillSetup(state: ChordChangesUiState, song: SongChordInfo?, actions
         ) {
             LoopHeader(state, actions)
             Spacer(Modifier.height(8.dp))
-            // The selection is a place in the loop, since the same chord can be in it more than once.
-            var selected by remember { mutableStateOf<Int?>(null) }
-            val picked = selected?.takeIf { it in state.chords.indices }
+            // The selection is a place in the loop, since the same chord can be in it more than once. It holds for the
+            // loop it was made in: clearing, adding, or picking another loop drops it.
+            var selected by remember(state.songId) { mutableStateOf<Pair<Int, List<String>>?>(null) }
+            val picked = selected?.takeIf { (_, loop) -> loop == state.chords }?.first
+            // Gone for good, or an Undo or a rebuilt loop would bring it back.
+            LaunchedEffect(state.chords) { if (selected?.second != state.chords) selected = null }
             if (state.chords.isEmpty()) {
                 EmptyLoop()
             } else {
-                LoopRow(state.chords, current = null, selected = picked, onSelect = { selected = if (picked == it) null else it })
+                LoopRow(state.chords, current = null, selected = picked, onSelect = { selected = if (picked == it) null else it to state.chords })
             }
             if (picked != null) {
                 LoopEditBar(
@@ -192,7 +196,7 @@ private fun DrillSetup(state: ChordChangesUiState, song: SongChordInfo?, actions
                     size = state.chords.size,
                     onMove = { delta ->
                         actions.move(picked, delta)
-                        selected = (picked + delta).coerceIn(0, state.chords.lastIndex)
+                        selected = (picked + delta).coerceIn(0, state.chords.lastIndex) to moveChordAt(state.chords, picked, delta)
                     },
                     onRemove = {
                         actions.removeAt(picked)

@@ -1,5 +1,6 @@
 package com.celestiallemon.tuner.playalong
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -34,6 +35,14 @@ object SongPackage {
     internal const val VIDEO = "video.mp4"
     private const val FORMAT_KEY = "fretwise"
     private const val MAX_SONG_BYTES = 2_000_000
+    /** Far more than any play-along video; it stops a small file from unpacking until the phone is full. */
+    internal var maxVideoBytes = 4L * 1024 * 1024 * 1024
+
+    /** Writes every field, defaults included, as the tools need them (`validateChart` in lib.mjs); nulls are left out. */
+    private val writer = Json(SongChart.json) {
+        encodeDefaults = true
+        explicitNulls = false
+    }
 
     fun isPackage(name: String) = name.endsWith(EXTENSION, ignoreCase = true)
 
@@ -50,23 +59,33 @@ object SongPackage {
     fun readSong(stream: InputStream): SongChart {
         val root = SongChart.json.parseToJsonElement(readEntry(stream, SONG) { readCapped(it) } ?: throw Unreadable("it has no song in it"))
         val obj = root as? JsonObject ?: throw Unreadable("it has no song in it")
-        val format = (obj[FORMAT_KEY] as? JsonPrimitive)?.content?.toIntOrNull() ?: throw Unreadable("it isn't a Fretwise song file")
+        val format = (obj[FORMAT_KEY] as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toIntOrNull()
+        if (format == null || format < 1) throw Unreadable("it isn't a Fretwise song file")
         if (format > FORMAT) throw Unreadable("it needs a newer version of Fretwise")
+        if ("_draft" in obj) throw Unreadable("it's still a draft")
         return SongChart.json.decodeFromJsonElement(SongChart.serializer(), obj)
     }
 
-    /** Copies the song file's video into [out]. Returns false if it has none. */
-    fun copyVideo(stream: InputStream, out: OutputStream): Boolean = readEntry(stream, VIDEO) { it.copyTo(out); true } ?: false
+    /**
+     * Copies the song file's video into [out]. Returns false if it has none, or an empty one. Throws [Unreadable] if it's
+     * larger than any real video.
+     */
+    fun copyVideo(stream: InputStream, out: OutputStream): Boolean = readEntry(stream, VIDEO) { input ->
+        val buffer = ByteArray(256 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            total += n
+            if (total > maxVideoBytes) throw Unreadable("its video is too large")
+            out.write(buffer, 0, n)
+        }
+        total > 0
+    } ?: false
 
     /** Writes a song file for [chart], with [video] if there is one. */
     fun write(out: OutputStream, chart: SongChart, video: InputStream?) {
-        val encoded = SongChart.json.encodeToJsonElement(SongChart.serializer(), chart).jsonObject
-        // Tempo and time signature are left out when they match the defaults (120, 4/4), but the tools and other
-        // readers need them. So they're always written.
-        val song = JsonObject(
-            mapOf(FORMAT_KEY to JsonPrimitive(FORMAT)) + encoded +
-                mapOf("bpm" to JsonPrimitive(chart.bpm), "timeSig" to JsonPrimitive(chart.timeSig)),
-        )
+        val song = JsonObject(mapOf(FORMAT_KEY to JsonPrimitive(FORMAT)) + writer.encodeToJsonElement(SongChart.serializer(), chart).jsonObject)
         ZipOutputStream(out).use { zip ->
             zip.putNextEntry(ZipEntry(SONG))
             zip.write(song.toString().toByteArray())
@@ -90,6 +109,9 @@ object SongPackage {
         }
         found
     } catch (e: ZipException) {
+        throw Unreadable("it isn't a Fretwise song file")
+    } catch (e: IllegalArgumentException) {
+        // ZipInputStream's way of saying an entry's name isn't valid UTF-8.
         throw Unreadable("it isn't a Fretwise song file")
     }
 

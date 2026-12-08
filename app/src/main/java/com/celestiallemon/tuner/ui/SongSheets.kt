@@ -114,8 +114,8 @@ fun SongDetailSheet(
     onMetronome: () -> Unit,
     onChordChanges: () -> Unit = {},
     onPlayAlong: () -> Unit = {},
-    /** Saves the song as a song file, to share or keep. Only a song with a chart has one. */
-    onExport: () -> Unit = {},
+    /** Saves the song as a song file, to share or keep; null for a song whose chart isn't on this phone. */
+    onExport: (() -> Unit)? = null,
 ) {
     FretwiseSheet(onDismiss) { dismiss ->
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
@@ -265,7 +265,7 @@ fun SongDetailSheet(
             }
 
             Spacer(Modifier.height(20.dp))
-            if (song.chartId != null) {
+            if (onExport != null) {
                 TextButton(onClick = { dismiss(onExport) }) {
                     Icon(Icons.Rounded.Upload, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))

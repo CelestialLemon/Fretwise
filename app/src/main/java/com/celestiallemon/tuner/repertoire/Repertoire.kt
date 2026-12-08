@@ -272,10 +272,17 @@ object BackupFormat {
         encodeDefaults = true
     }
 
-    fun encode(songs: List<Song>): String = json.encodeToString(RepertoireData.serializer(), RepertoireData(songs = songs))
+    fun encode(songs: List<Song>, removedCharts: Set<String> = emptySet()): String =
+        json.encodeToString(RepertoireData.serializer(), RepertoireData(songs = songs, removedCharts = removedCharts))
 
-    /** Parses a backup file, throwing [IllegalArgumentException] with a readable message if it isn't one. */
-    fun decode(text: String): List<Song> {
+    /** The songs in a backup file; see [decodeData]. */
+    fun decode(text: String): List<Song> = decodeData(text).songs
+
+    /**
+     * Parses a backup file, throwing [IllegalArgumentException] with a readable message if it isn't one. Only its songs
+     * and [RepertoireData.removedCharts] are kept: today's plan is made again.
+     */
+    fun decodeData(text: String): RepertoireData {
         val data = try {
             json.decodeFromString(RepertoireData.serializer(), text)
         } catch (e: Exception) {
@@ -284,7 +291,7 @@ object BackupFormat {
         require(data.version <= 1) { "This backup is from a newer version of Fretwise." }
         require(data.songs.map { it.id }.toSet().size == data.songs.size) { "The backup has duplicate songs." }
         require(data.songs.all { it.title.isNotBlank() }) { "The backup has a song without a title." }
-        return data.songs.map(::normalized)
+        return RepertoireData(songs = data.songs.map(::normalized), removedCharts = data.removedCharts)
     }
 
     /** Sorts and de-duplicates practice dates, rejecting any that aren't real ISO dates. */
