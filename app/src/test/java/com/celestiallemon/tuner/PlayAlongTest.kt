@@ -142,4 +142,12 @@ class PlayAlongTest {
         assertEquals(1 + charts.size, mergedWithOther.songs.size)
     }
 
+    @Test
+    fun speedStepsShrinkTowardsFullSpeed() {
+        assertEquals(SpeedOptions.sorted(), SpeedOptions)
+        assertEquals(1.0f, SpeedOptions.last())
+        // From 85% up, no step is bigger than 5%, so getting to full speed never means one big jump.
+        val top = SpeedOptions.filter { it >= 0.85f }
+        assertTrue(top.zipWithNext().all { (a, b) -> b - a <= 0.051f })
+    }
 }
