@@ -359,7 +359,11 @@ class PlayAlongActivity : ComponentActivity() {
     }
 }
 
-private val SpeedOptions = listOf(0.5f, 0.75f, 0.85f, 1.0f)
+/**
+ * Playback speeds, slowest first. The steps get smaller towards full speed, where each one is hardest to make:
+ * 85% to 100% in one go is too big a jump, so 90% and 95% sit in between.
+ */
+internal val SpeedOptions = listOf(0.5f, 0.75f, 0.85f, 0.9f, 0.95f, 1.0f)
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -637,7 +641,7 @@ private fun PlayAlongScreen(
                                         speed = opt
                                         player.playbackParameters = PlaybackParameters(opt)
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
                             ) {
                                 Text(
                                     if (opt == 1f) "1×" else "${opt}×",
