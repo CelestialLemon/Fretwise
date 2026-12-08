@@ -60,7 +60,13 @@ object SongPackage {
 
     /** Writes a song file for [chart], with [video] if there is one. */
     fun write(out: OutputStream, chart: SongChart, video: InputStream?) {
-        val song = JsonObject(mapOf(FORMAT_KEY to JsonPrimitive(FORMAT)) + SongChart.json.encodeToJsonElement(SongChart.serializer(), chart).jsonObject)
+        val encoded = SongChart.json.encodeToJsonElement(SongChart.serializer(), chart).jsonObject
+        // Tempo and time signature are left out when they match the defaults (120, 4/4), but the tools and other
+        // readers need them. So they're always written.
+        val song = JsonObject(
+            mapOf(FORMAT_KEY to JsonPrimitive(FORMAT)) + encoded +
+                mapOf("bpm" to JsonPrimitive(chart.bpm), "timeSig" to JsonPrimitive(chart.timeSig)),
+        )
         ZipOutputStream(out).use { zip ->
             zip.putNextEntry(ZipEntry(SONG))
             zip.write(song.toString().toByteArray())
