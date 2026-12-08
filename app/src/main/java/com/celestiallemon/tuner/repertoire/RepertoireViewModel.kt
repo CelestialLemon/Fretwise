@@ -3,9 +3,12 @@ package com.celestiallemon.tuner.repertoire
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.celestiallemon.tuner.playalong.ChartRepository
+import com.celestiallemon.tuner.playalong.PickedFile
+import com.celestiallemon.tuner.playalong.SongPackage
 import com.celestiallemon.tuner.playalong.RejectedChart
 import com.celestiallemon.tuner.playalong.SongChart
 import com.celestiallemon.tuner.playalong.VideoLibrary
@@ -23,6 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -241,11 +245,37 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
      * The songs are saved before the charts. A song from before [Song.syncedChart] was recorded needs the old chart to
      * tell what the user changed, so the old chart may only be replaced once those songs are on disk.
      */
-    fun importBundledCharts() = runWhenLoaded {
+    fun importBundledCharts() = sync()
+
+    /**
+     * Imports one song file ([SongPackage]) or chart the user picked, along with a normal sync. Its video goes into the
+     * app's videos folder, so the file itself can be deleted or moved afterwards.
+     */
+    fun importSongFile(uri: Uri) {
+        val app = getApplication<Application>()
+        val name = displayName(uri)
+        if (!SongPackage.isPackage(name) && !name.endsWith(".json", ignoreCase = true)) {
+            _messages.trySend(Message("That isn't a Fretwise song file (.fretwise)"))
+            return
+        }
+        sync(PickedFile(name) { app.contentResolver.openInputStream(uri) ?: throw IOException("Can't open $name") })
+    }
+
+    private fun displayName(uri: Uri): String = runCatching {
+        getApplication<Application>().contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/').orEmpty()
+
+    private fun sync(picked: PickedFile? = null) = runWhenLoaded {
         if (isSyncing) return@runWhenLoaded
         syncJob = viewModelScope.launch {
             val app = getApplication<Application>()
-            val (found, charts, toSave) = ChartRepository.scanExternalCharts(app, videoLibrary.folderUri, _state.value.songs)
+            val (found, charts, toSave, videos) = ChartRepository.scanExternalCharts(app, videoLibrary.folderUri, _state.value.songs, listOfNotNull(picked))
+            found.rejected.firstOrNull { it.fileName == picked?.name }?.let {
+                _messages.send(Message("Couldn't import ${it.fileName}: ${it.reason}"))
+                return@launch
+            }
             if (charts.isEmpty()) {
                 _messages.send(Message("No play-along songs found"))
                 return@launch
@@ -267,9 +297,19 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
                 if (saveBlocked) _messages.send(Message("Couldn't sync, because changes aren't being saved"))
                 return@launch
             }
-            val unsaved = ChartRepository.saveImported(app, toSave)
+            val unsaved = ChartRepository.saveImported(app, toSave, videos)
             val updated = (revised + found.updated.map { it.id }).size
-            _messages.send(Message(syncSummary(charts.size, added, linked, updated, unsaved + found.rejected)))
+            val importedChart = picked?.let { p -> runCatching { withContext(Dispatchers.IO) { p.open().use(SongPackage::readSong) } }.getOrNull() }
+            _messages.send(
+                Message(
+                    when {
+                        picked == null -> syncSummary(charts.size, added, linked, updated, unsaved + found.rejected)
+                        unsaved.any { it.fileName == picked.name } -> "Couldn't import ${picked.name}: ${unsaved.first { it.fileName == picked.name }.reason}"
+                        importedChart != null -> "“${importedChart.title}” is in your practice list"
+                        else -> "Imported ${picked.name}"
+                    },
+                ),
+            )
         }
     }
 
@@ -302,6 +342,38 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
             }
             _messages.send(
                 Message(if (result.isSuccess) "Backup saved · ${songs.size} ${plural(songs.size)}" else "Couldn't save the backup"),
+            )
+        }
+    }
+
+    /**
+     * Writes [songId]'s song file ([SongPackage]) to [uri]: its chart, its link, and its video if it's on the phone.
+     * A song without a chart has nothing to put in one.
+     */
+    fun exportSongFile(songId: String, uri: Uri) = runWhenLoaded {
+        val song = _state.value.song(songId) ?: return@runWhenLoaded
+        val chartId = song.chartId ?: return@runWhenLoaded
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val withVideo = runCatching {
+                withContext(Dispatchers.IO) {
+                    val (chart, source) = ChartRepository.loadByIdWithSource(app, chartId) ?: error("no chart")
+                    val video = videoLibrary.resolveVideo(song, chart, source)
+                    app.contentResolver.openOutputStream(uri, "wt")!!.use { out ->
+                        val input = video?.let { app.contentResolver.openInputStream(it) }
+                        input.use { SongPackage.write(out, chart.copy(link = chart.link.ifBlank { chartLink(song.link) }), it) }
+                        input != null
+                    }
+                }
+            }
+            _messages.send(
+                Message(
+                    when (withVideo.getOrNull()) {
+                        true -> "Saved “${song.title}” with its video"
+                        false -> "Saved “${song.title}”, without a video: none is on this phone"
+                        null -> "Couldn't save “${song.title}”"
+                    },
+                ),
             )
         }
     }

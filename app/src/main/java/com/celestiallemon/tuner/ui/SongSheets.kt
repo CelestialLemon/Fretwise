@@ -34,6 +34,10 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -110,6 +114,8 @@ fun SongDetailSheet(
     onMetronome: () -> Unit,
     onChordChanges: () -> Unit = {},
     onPlayAlong: () -> Unit = {},
+    /** Saves the song as a song file, to share or keep. Only a song with a chart has one. */
+    onExport: () -> Unit = {},
 ) {
     FretwiseSheet(onDismiss) { dismiss ->
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
@@ -259,6 +265,13 @@ fun SongDetailSheet(
             }
 
             Spacer(Modifier.height(20.dp))
+            if (song.chartId != null) {
+                TextButton(onClick = { dismiss(onExport) }) {
+                    Icon(Icons.Rounded.Upload, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Save as song file")
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = { dismiss(onDelete) }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
                     Icon(Icons.Rounded.DeleteOutline, null, Modifier.size(18.dp))
@@ -281,6 +294,47 @@ fun SongDetailSheet(
                 }
             }
             Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/**
+ * How to add a song: from a song file (chords, loops and video in one, the way songs are meant to arrive), or by
+ * typing in what you know.
+ */
+@Composable
+fun AddSongSheet(onImport: () -> Unit, onType: () -> Unit, onDismiss: () -> Unit) {
+    FretwiseSheet(onDismiss) { dismiss ->
+        Column(Modifier.padding(horizontal = 24.dp)) {
+            Text("Add a song", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = { dismiss(onImport) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Icon(Icons.Rounded.Download, null, Modifier.size(22.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Import a song file", style = MaterialTheme.typography.titleMedium)
+                    Text("A .fretwise file: chords, loops and video", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = { dismiss(onType) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Icon(Icons.Rounded.Edit, null, Modifier.size(22.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Type it in", style = MaterialTheme.typography.titleMedium)
+                    Text("Title, tempo and notes, without a play-along", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Spacer(Modifier.height(24.dp))
         }
     }
 }

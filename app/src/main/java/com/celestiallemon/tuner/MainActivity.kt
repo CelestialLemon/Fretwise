@@ -239,6 +239,8 @@ class MainActivity : ComponentActivity() {
                                         },
                                         openPlayAlong = ::launchPlayAlong,
                                         setVideoFolder = repertoire::setVideoFolder,
+                                        importSongFile = repertoire::importSongFile,
+                                        exportSongFile = { song, uri -> repertoire.exportSongFile(song.id, uri) },
                                         importBundled = repertoire::importBundledCharts,
                                     ),
                                 )

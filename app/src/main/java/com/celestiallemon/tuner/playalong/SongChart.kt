@@ -73,6 +73,8 @@ data class SongChart(
     val beatPoints: List<BeatPoint> = emptyList(),
     /** Ready-made loops for the song's chord changes. */
     val loops: List<ChartLoop> = emptyList(),
+    /** A web page for the song, e.g. its video or a tab, which the app can open. */
+    val link: String = "",
 ) {
     val roundedBpm: Int get() = bpm.roundToInt().coerceIn(30, 250)
 

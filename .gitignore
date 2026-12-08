@@ -32,6 +32,9 @@ local.properties
 *.srt
 *.lrc
 chart.draft.json
+# Song files hold a song's video. Only the example, which has none, belongs in git.
+*.fretwise
+!tools/playalong/examples/*.fretwise
 tools/playalong/.work/
 tools/playalong/work/
 tools/playalong/output/

@@ -28,7 +28,12 @@ confuse pitch detection) or when the app leaves the screen. See `metronome/`.
 
 ## Practice (Repertoire, Chords & Play-Along)
 
-- **Repertoire:** Songs move through four levels by hand: **L1** (just picked up) → **L2** → **L3** → **Memory**. L1–L3 have soft caps (3/3/4) that warn without blocking. Each day the app picks the least recently practiced song from every level; tick them off or swap one for another song in its level. Bundled play-along song charts live in `app/src/main/assets/charts/` and seed automatically on first launch (or via `⋮ → Sync play-along songs`). The same Sync action imports new songs from the phone's video folder, so adding one doesn't need a new APK. Data lives in `files/repertoire.json` with `⋮ → Export/Import` JSON backups. See `repertoire/` and `playalong/`.
+- **Repertoire:** Songs move through four levels by hand: **L1** (just picked up) → **L2** → **L3** → **Memory**. L1–L3 have soft caps (3/3/4) that warn without blocking. Each day the app picks the least recently practiced song from every level; tick them off or swap one for another song in its level. Bundled play-along song charts live in `app/src/main/assets/charts/` and seed automatically on first launch (or via `⋮ → Sync play-along songs`). The same Sync action imports new songs from the phone's video folder, so adding one doesn't need a new APK.
+- **Song files:** A `.fretwise` file holds one song: its chart (chords, sections, strumming, loops to practice, link) and
+  its play-along video. **Add song → Import a song file** (or **⋮ → Import song file**) brings it in, unpacking the video
+  into the app's own videos folder; one left in the video folder is imported on Sync. **Save as song file** on a song's
+  sheet writes it back out, video included, to share or move. Typing a song in is still there for songs without a chart.
+  `tools/playalong/playalong.mjs pack` makes one on a computer. See `playalong/SongPackage.kt`. Data lives in `files/repertoire.json` with `⋮ → Export/Import` JSON backups. See `repertoire/` and `playalong/`.
 - **Chord changes:** Open it from a song (its sheet's **Chord changes** button) to practice that song's changes: its
   chords come with their diagrams, and the loops its chart lists (Verse, Chorus, a tricky pair) are one tap away. Each
   song keeps its own loop and tempo; the Practice page's card is free practice with any chord. Build a loop of up to 16 chords by tapping them in order (the same chord can go in more than once, and **Clear** starts over), set a BPM, and run a 1-minute drill. After a one-bar count-in, the
