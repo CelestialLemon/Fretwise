@@ -93,14 +93,18 @@ class SongPackageTest {
         sync()
         File(videosDir, "Campfire.mp4").delete()
         File(videosDir, "campfire.fretwise").writeBytes(pack(chart.copy(bpm = 104.0)))
-        assertEquals(emptyList<Any>(), scan(removed = setOf("campfire")).videos)
-        // Picking it brings the video back.
+        val skipped = scan(removed = setOf("campfire"))
+        assertEquals(emptyList<Any>(), skipped.videos)
+        assertEquals("Nor is its revised chart saved without its video", emptyList<Any>(), skipped.toSave)
+        // Once the song is back, the next sync brings both.
+        assertEquals(1, scan().videos.size)
+        // Picking it brings the video back even while it's deleted.
         val bytes = pack(chart)
         assertEquals(1, scan(listOf(PickedFile("Campfire.fretwise") { ByteArrayInputStream(bytes) }), removed = setOf("campfire")).videos.size)
-        // And a picked song may take a deleted song's id and video name.
+        // A different song still can't take a deleted song's id.
         val other = pack(chart.copy(title = "Another song"))
         val reuse = scan(listOf(PickedFile("Another.fretwise") { ByteArrayInputStream(other) }), removed = setOf("campfire"))
-        assertEquals(null, reuse.pickedProblem)
+        assertEquals("“campfire” is already used by “Campfire”", reuse.pickedProblem)
     }
 
     @Test

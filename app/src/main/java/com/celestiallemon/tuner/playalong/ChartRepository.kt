@@ -163,7 +163,7 @@ object ChartRepository {
      * so its chart counts as coming from there. A picked file always wins over the folders' copies. A chart is
      * rejected if it's an unfinished draft, or if its id belongs to a bundled chart or to a different song;
      * re-importing the same song updates it. If both folders hold the same song, the newer copy wins. The [removed]
-     * charts' songs were deleted: the folders' files don't unpack their videos, and a picked file may reuse their ids.
+     * charts' songs were deleted: the folders' files for them are left alone until the song comes back.
      */
     suspend fun scanExternalCharts(
         context: Context,
@@ -195,32 +195,32 @@ object ChartRepository {
             for (file in (pickedFiles + externalChartFiles(context, videoFolderUri)).sortedWith(newestFirst)) {
                 try {
                     val chart = parse(file) ?: if (file.picked) throw NotAChart("it's a backup of your songs: use Import backup instead") else continue
+                    // Not even saved: a revised chart without its video would be out of step with it once the song is back.
+                    if (!file.picked && chart.id in removed) continue
                     if (file.picked) pickedChart = chart
                     val previous = known[chart.id]
                     val packaged = SongPackage.isPackage(file.name)
                     // A video that failed to unpack last time is tried again, even if an older one is there.
                     fun videoMissing(name: String) = appVideos == null || File(appVideos, retryMarker(name)).exists() ||
                         File(appVideos, name).let { !it.isFile || it.length() == 0L }
-                    // A deleted song's video comes back only with its picked file.
-                    val wantsVideo = file.picked || chart.id !in removed
                     // A built-in song's file (saved on another phone) brings only its video: the app has the chart.
                     // A picked file's video always replaces the one there: it may have been made again since.
                     if (packaged && previous != null && chart.id in bundledIds && sameSong(previous.title, previous.artist, chart)) {
-                        if (seen.add(chart.id) && wantsVideo && (file.picked || videoMissing(previous.outputFilename))) {
+                        if (seen.add(chart.id) && (file.picked || videoMissing(previous.outputFilename))) {
                             videos += PackagedVideo(chart.id, previous.outputFilename, file.name, file.open)
                         }
                         continue
                     }
                     val problem = validateChart(chart) ?: when {
                         chart.id in bundledIds -> "“${chart.id}” is a built-in song"
-                        previous != null && previous.id !in removed && !sameSong(previous.title, previous.artist, chart) ->
+                        previous != null && !sameSong(previous.title, previous.artist, chart) ->
                             "“${chart.id}” is already used by “${previous.title}”"
                         // A song already linked to this imported chart may have been renamed by the user; that's fine.
                         // The chart itself can be missing if the app died before saveImported, or after restoring a backup.
                         previous == null && existingSongs.any {
                             it.chartId == chart.id && it.syncedChart != chart.facts() && !sameSong(it.title, it.artist, chart)
                         } -> "“${chart.id}” is already used by another song"
-                        known.values.any { it.id != chart.id && (it.id !in removed || it.id in bundledIds) && it.outputFilename.equals(chart.outputFilename, ignoreCase = true) } ->
+                        known.values.any { it.id != chart.id && it.outputFilename.equals(chart.outputFilename, ignoreCase = true) } ->
                             "its video belongs to another song"
                         else -> null
                     }
@@ -231,7 +231,7 @@ object ChartRepository {
                     if (!seen.add(chart.id)) continue
                     val loaded = LoadedChart(chart, if (packaged) ChartSource.AppVideos else file.source)
                     // A song file's video is unpacked again only if its chart changed or the video has gone.
-                    if (packaged && wantsVideo && (file.picked || chart != previous || videoMissing(chart.outputFilename))) {
+                    if (packaged && (file.picked || chart != previous || videoMissing(chart.outputFilename))) {
                         videos += PackagedVideo(chart.id, chart.outputFilename, file.name, file.open)
                     }
                     if (chart == previous) {
