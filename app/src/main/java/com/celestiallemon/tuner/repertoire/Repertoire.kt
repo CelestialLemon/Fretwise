@@ -96,6 +96,8 @@ data class RepertoireData(
     val version: Int = 1,
     val songs: List<Song> = emptyList(),
     val today: DayPlan? = null,
+    /** Ids of the charts whose songs the user deleted, so a sync doesn't add them back. */
+    val removedCharts: Set<String> = emptySet(),
 )
 
 /** Songs of [level], oldest in the level first. */
@@ -205,7 +207,8 @@ data class BundledMergeResult(
  * already-linked song that was renamed:
  * 1. First match existing songs strictly by `chartId == chart.id`, and carry over what changed in the chart.
  * 2. Only for charts still unmatched, match unlinked songs (`chartId.isNullOrBlank()`) by title.
- * 3. Append any remaining charts using a guaranteed-unique song ID.
+ * 3. Append any remaining charts using a guaranteed-unique song ID, except the [removed] ones: the user deleted
+ *    their songs. A song typed in by hand can still link to one of those in step 2.
  *
  * [previous] holds the charts by id as they were before this sync; see [withChart].
  */
@@ -214,6 +217,7 @@ fun mergeBundledCharts(
     charts: List<SongChart>,
     now: Long,
     previous: Map<String, SongChart> = emptyMap(),
+    removed: Set<String> = emptySet(),
 ): BundledMergeResult {
     val updated = existing.toMutableList()
     val usedIds = updated.mapTo(mutableSetOf()) { it.id }
@@ -242,7 +246,7 @@ fun mergeBundledCharts(
         if (titleMatch >= 0) {
             updated[titleMatch] = updated[titleMatch].copy(chartId = chart.id, syncedChart = null).withChart(chart, previous = null)
             linked++
-        } else {
+        } else if (chart.id !in removed) {
             val preferredId = "chart-${chart.id}"
             val uniqueId = if (preferredId !in usedIds) preferredId else UUID.randomUUID().toString()
             usedIds += uniqueId
