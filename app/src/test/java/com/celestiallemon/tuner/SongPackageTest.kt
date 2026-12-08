@@ -59,8 +59,8 @@ class SongPackageTest {
     private fun pack(chart: SongChart, video: ByteArray? = this.video): ByteArray =
         ByteArrayOutputStream().also { SongPackage.write(it, chart, video?.let(::ByteArrayInputStream)) }.toByteArray()
 
-    private fun scan(picked: List<PickedFile> = emptyList(), songs: List<Song> = emptyList()): ChartScan =
-        runBlocking { ChartRepository.scanExternalCharts(app, null, songs, picked) }
+    private fun scan(picked: List<PickedFile> = emptyList(), songs: List<Song> = emptyList(), removed: Set<String> = emptySet()): ChartScan =
+        runBlocking { ChartRepository.scanExternalCharts(app, null, songs, picked, removed) }
 
     private fun sync(picked: List<PickedFile> = emptyList()): ChartScan = scan(picked).also {
         assertEquals(emptyList<RejectedChart>(), runBlocking { ChartRepository.saveImported(app, it.toSave, it.videos) })
@@ -85,6 +85,22 @@ class SongPackageTest {
         File(videosDir, "Campfire.mp4").delete()
         assertEquals(1, sync().videos.size)
         assertArrayEquals(video, File(videosDir, "Campfire.mp4").readBytes())
+    }
+
+    @Test
+    fun aDeletedSongsFileInTheFolderLeavesItsVideoAlone() {
+        File(videosDir, "campfire.fretwise").writeBytes(pack(chart))
+        sync()
+        File(videosDir, "Campfire.mp4").delete()
+        File(videosDir, "campfire.fretwise").writeBytes(pack(chart.copy(bpm = 104.0)))
+        assertEquals(emptyList<Any>(), scan(removed = setOf("campfire")).videos)
+        // Picking it brings the video back.
+        val bytes = pack(chart)
+        assertEquals(1, scan(listOf(PickedFile("Campfire.fretwise") { ByteArrayInputStream(bytes) }), removed = setOf("campfire")).videos.size)
+        // And a picked song may take a deleted song's id and video name.
+        val other = pack(chart.copy(title = "Another song"))
+        val reuse = scan(listOf(PickedFile("Another.fretwise") { ByteArrayInputStream(other) }), removed = setOf("campfire"))
+        assertEquals(null, reuse.pickedProblem)
     }
 
     @Test

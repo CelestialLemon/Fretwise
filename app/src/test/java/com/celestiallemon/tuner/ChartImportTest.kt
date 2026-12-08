@@ -37,6 +37,7 @@ import com.celestiallemon.tuner.repertoire.facts
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -394,7 +395,9 @@ class ChartImportTest {
 
     private val repertoireFile = File(app.filesDir, "repertoire.json")
 
-    private fun savedSongs() = BackupFormat.json.decodeFromString(RepertoireData.serializer(), repertoireFile.readText()).songs
+    private fun savedData() = BackupFormat.json.decodeFromString(RepertoireData.serializer(), repertoireFile.readText())
+
+    private fun savedSongs() = savedData().songs
 
     /** Starts the app's repertoire, runs [block], waits until what it changed is on disk (if [saved]), and stops it again. */
     private fun withModel(saved: Boolean = true, block: (RepertoireViewModel) -> Unit) {
@@ -403,7 +406,11 @@ class ChartImportTest {
             waitUntil { model.state.value.loaded }
             block(model)
             waitUntil { !model.isSyncing }
-            waitUntil { !saved || repertoireFile.exists() && savedSongs() == model.state.value.songs }
+            waitUntil {
+                !saved || repertoireFile.exists() && savedData().let {
+                    it.songs == model.state.value.songs && it.removedCharts == model.state.value.removedCharts
+                }
+            }
         } finally {
             model.viewModelScope.cancel()
         }
@@ -607,6 +614,63 @@ class ChartImportTest {
             model.delete(song.id)
             runBlocking { model.messages.first { it.text.startsWith("Deleted") } }.undo!!()
             assertEquals(song.id, model.sync().id)
+            assertEquals(emptySet<String>(), model.state.value.removedCharts)
+        }
+    }
+
+    @Test
+    fun undoingADeleteAfterTheSongCameBackDoesNotAddItTwice() {
+        push(chart)
+        val file = File(app.cacheDir, "Campfire.fretwise").apply { outputStream().use { SongPackage.write(it, chart, null) } }
+        withModel { model ->
+            model.delete(model.sync().id)
+            val undo = runBlocking { model.messages.first { it.text.startsWith("Deleted") } }.undo!!
+            model.importSongFile(Uri.fromFile(file))
+            waitUntil { !model.isSyncing && model.hasCampfire() }
+            undo()
+            assertEquals(1, model.state.value.songs.count { it.chartId == "campfire" })
+            assertEquals(model.state.value.songs.size, model.state.value.songs.map { it.id }.toSet().size)
+        }
+    }
+
+    @Test
+    fun aDeletedBuiltInSongStaysDeletedAndIsNotCounted() {
+        val builtIn = ChartRepository.loadBundled(app).first()
+        withModel { model ->
+            model.importBundledCharts()
+            waitUntil { !model.isSyncing }
+            val all = ChartRepository.loadBundled(app).size
+            val before = runBlocking { withTimeout(10_000) { model.messages.first { it.text.startsWith("All ") } } }
+            assertEquals("All $all play-along songs are already in your practice list", before.text)
+            model.delete(model.state.value.songs.single { it.chartId == builtIn.id }.id)
+            model.importBundledCharts()
+            waitUntil { !model.isSyncing }
+            assertTrue(model.state.value.songs.none { it.chartId == builtIn.id })
+            val total = all - 1
+            val summary = runBlocking { withTimeout(10_000) { model.messages.first { it.text.startsWith("All ") } } }
+            assertEquals("All $total play-along songs are already in your practice list", summary.text)
+        }
+    }
+
+    @Test
+    fun aBackupRemembersWhichSongsWereDeleted() {
+        push(chart)
+        val backup = File(app.cacheDir, "backup.json")
+        withModel { model ->
+            model.delete(model.sync().id)
+            model.export(Uri.fromFile(backup))
+            waitUntil { backup.length() > 0 }
+        }
+        assertEquals(setOf("campfire"), BackupFormat.decodeData(backup.readText()).removedCharts)
+        repertoireFile.delete()
+        withModel { model ->
+            model.readImport(Uri.fromFile(backup))
+            waitUntil { model.state.value.pendingImport != null }
+            model.confirmImport()
+            model.importBundledCharts()
+            waitUntil { !model.isSyncing }
+            assertFalse("A restored backup keeps it deleted", model.hasCampfire())
+            assertEquals(setOf("campfire"), model.state.value.removedCharts)
         }
     }
 
@@ -618,6 +682,7 @@ class ChartImportTest {
             model.delete(model.sync().id)
             model.importSongFile(Uri.fromFile(file))
             waitUntil { !model.isSyncing && model.hasCampfire() }
+            assertEquals(emptySet<String>(), model.state.value.removedCharts)
         }
         withModel { model ->
             model.importBundledCharts()

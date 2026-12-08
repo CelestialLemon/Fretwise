@@ -406,7 +406,7 @@ fun RepertoireScreen(
             text = {
                 val n = state.songs.size
                 Text(
-                    "The backup has ${incoming.size} ${if (incoming.size == 1) "song" else "songs"}. " +
+                    "The backup has ${incoming.songs.size} ${if (incoming.songs.size == 1) "song" else "songs"}. " +
                         "It will replace the $n ${if (n == 1) "song" else "songs"} you have now, along with their practice history.",
                 )
             },
