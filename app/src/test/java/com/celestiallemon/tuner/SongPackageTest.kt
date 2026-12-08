@@ -17,6 +17,9 @@ import com.celestiallemon.tuner.repertoire.Song
 import com.celestiallemon.tuner.repertoire.chartLink
 import com.celestiallemon.tuner.repertoire.mergeBundledCharts
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,6 +32,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /** Song files (`.fretwise`): one file with a song's chart and video, to import, sync and share. */
@@ -198,6 +202,19 @@ class SongPackageTest {
         assertArrayEquals(video, out.toByteArray())
         assertEquals("AC DC Back in Black.fretwise", SongPackage.fileName("AC/DC Back in Black"))
         assertEquals("song.fretwise", SongPackage.fileName(" ?* "))
+    }
+
+    @Test
+    fun aSongFileAlwaysSpellsOutItsTempoAndTimeSignature() {
+        // A chart at 120 bpm in 4/4 matches the defaults; the file still has to say so for the tools to read it.
+        val plain = chart.copy(bpm = 120.0, timeSig = "4/4")
+        val json = ZipInputStream(ByteArrayInputStream(pack(plain, video = null))).use { zip ->
+            generateSequence { zip.nextEntry }.first { it.name == "song.json" }
+            SongChart.json.parseToJsonElement(zip.readBytes().decodeToString()).jsonObject
+        }
+        assertEquals(120.0, json.getValue("bpm").jsonPrimitive.double, 0.0)
+        assertEquals("4/4", json.getValue("timeSig").jsonPrimitive.content)
+        assertEquals(plain, SongPackage.readSong(ByteArrayInputStream(pack(plain, video = null))))
     }
 
     @Test
