@@ -282,7 +282,7 @@ class SongPackageTest {
         assertEquals("campfire", scan.pickedChart?.id)
         // Looking for its video reads past the broken name: the file is turned down, and the song is still saved.
         val unsaved = runBlocking { ChartRepository.saveImported(app, scan.toSave, scan.videos) }
-        assertEquals(listOf(RejectedChart("campfire.fretwise", "it isn't a Fretwise song file", "campfire")), unsaved)
+        assertEquals(listOf(RejectedChart("campfire.fretwise", "its video couldn't be unpacked", "campfire")), unsaved)
         assertEquals("campfire", ChartRepository.loadByIdWithSource(app, "campfire")?.chart?.id)
     }
 

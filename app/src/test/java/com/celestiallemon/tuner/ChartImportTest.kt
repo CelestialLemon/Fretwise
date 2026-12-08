@@ -36,6 +36,7 @@ import com.celestiallemon.tuner.repertoire.SongDraft
 import com.celestiallemon.tuner.repertoire.facts
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -615,6 +616,33 @@ class ChartImportTest {
             runBlocking { model.messages.first { it.text.startsWith("Deleted") } }.undo!!()
             assertEquals(song.id, model.sync().id)
             assertEquals(emptySet<String>(), model.state.value.removedCharts)
+        }
+    }
+
+    @Test
+    fun aPickedFileWhoseChartCantBeSavedChangesNoSong() {
+        push(chart)
+        val revisedFile = File(app.cacheDir, "Campfire2.fretwise").apply { outputStream().use { SongPackage.write(it, revised, null) } }
+        val newFile = File(app.cacheDir, "Ember.fretwise").apply {
+            outputStream().use { SongPackage.write(it, chart.copy(id = "ember", title = "Ember", outputFilename = "Ember.mp4"), null) }
+        }
+        withModel { model ->
+            val song = model.sync()
+            model.add(SongDraft("Ember", "Nobody"))
+            val texts = mutableListOf<String>()
+            model.viewModelScope.launch { model.messages.collect { texts += it.text } }
+            val blockers = listOf(blockWritesTo(File(importedDir, "campfire.json")), blockWritesTo(File(importedDir, "ember.json")))
+            for (file in listOf(revisedFile, newFile)) {
+                model.importSongFile(Uri.fromFile(file))
+                waitUntil { texts.any { it.startsWith("Couldn't import ${file.name}") } }
+                assertEquals("Couldn't import ${file.name}: it couldn't be saved", texts.last())
+            }
+            blockers.forEach { it.deleteRecursively() }
+            assertEquals("A revised chart changed nothing", song, model.campfire())
+            assertEquals(chart, model.state.value.charts["campfire"])
+            val ember = model.state.value.songs.single { it.title == "Ember" }
+            assertNull("A song typed in by hand isn't linked to a chart that isn't there", ember.chartId)
+            assertNull(model.state.value.charts["ember"])
         }
     }
 

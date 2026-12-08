@@ -191,7 +191,7 @@ object ChartRepository {
             }
 
             // The first copy of a song wins. Some providers don't know when a file was modified; those sort last.
-            val newestFirst = compareByDescending<ExternalFile> { it.modified }.thenBy { it.source }.thenBy { it.name }
+            val newestFirst = compareByDescending<ExternalFile> { it.picked }.thenByDescending { it.modified }.thenBy { it.source }.thenBy { it.name }
             for (file in (pickedFiles + externalChartFiles(context, videoFolderUri)).sortedWith(newestFirst)) {
                 try {
                     val chart = parse(file) ?: if (file.picked) throw NotAChart("it's a backup of your songs: use Import backup instead") else continue
@@ -294,7 +294,8 @@ object ChartRepository {
             unpackVideo(context, video)
             null
         } catch (e: SongPackage.Unreadable) {
-            e.message.orEmpty()
+            // The song itself was read, so only a problem with the video makes sense here.
+            e.message?.takeIf { it.startsWith("its video") } ?: "its video couldn't be unpacked"
         } catch (e: IOException) {
             "its video couldn't be unpacked"
         } catch (e: SecurityException) {

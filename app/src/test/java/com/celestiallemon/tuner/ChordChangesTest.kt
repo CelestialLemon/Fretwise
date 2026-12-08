@@ -353,7 +353,7 @@ class ChordChangesTest {
 
     @Test
     fun aSelectionInTheLoopIsDroppedWhenTheLoopIsReplaced() {
-        val state = mutableStateOf(ChordChangesUiState(chords = listOf("C", "G", "D"), bpm = 60))
+        val state = mutableStateOf(ChordChangesUiState(chords = listOf("C", "G"), bpm = 60))
         compose.setContent {
             FretwiseTheme {
                 ChordChangesScreen(
@@ -370,6 +370,13 @@ class ChordChangesTest {
         compose.onAllNodesWithText("G").onFirst().performClick()
         compose.onNodeWithContentDescription("Remove G").assertExists()
         compose.onNodeWithText("Clear").performClick()
+        compose.waitForIdle()
+        // Undoing the clear brings the loop back, but not the selection.
+        state.value = state.value.copy(chords = listOf("C", "G"), cleared = null)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Remove G").assertDoesNotExist()
+        state.value = state.value.copy(chords = emptyList())
+        compose.waitForIdle()
         // Rebuilt to C, G: G is at the place selected before, but it's a new loop, so nothing is selected.
         compose.onAllNodesWithText("C").onFirst().performScrollTo().performClick()
         compose.onAllNodesWithText("G").onFirst().performScrollTo().performClick()

@@ -331,15 +331,20 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
             val updated = (revised + found.updated.map { it.id } - removed).size
             val pickedUnsaved = importedChart?.let { chart -> unsaved.firstOrNull { it.chartId == chart.id } }
             val id = importedChart?.id
-            if (id != null && pickedUnsaved?.reason == ChartRepository.CHART_NOT_SAVED && (id !in before.charts || id in before.removedCharts)) {
-                // A folder sync would try again, but nothing will bring the picked file back: undo what it did.
-                update { s ->
+            if (id != null && pickedUnsaved?.reason == ChartRepository.CHART_NOT_SAVED) {
+                // A folder sync would try again, but nothing will bring the picked file back: undo what it did to the
+                // songs it touched, keeping any practice ticked meanwhile, so they match the chart on the phone.
+                updateUnsaved { s ->
                     s.copy(
-                        songs = s.songs.filterNot { it.chartId == id && before.song(it.id) == null },
+                        songs = s.songs.mapNotNull { song ->
+                            if (song.chartId != id) return@mapNotNull song
+                            before.song(song.id)?.copy(practiced = song.practiced, level = song.level, levelSince = song.levelSince)
+                        },
                         charts = before.charts[id]?.let { s.charts + (id to it) } ?: (s.charts - id),
                         removedCharts = if (id in before.removedCharts) s.removedCharts + id else s.removedCharts,
                     )
                 }
+                save()
             }
             _messages.send(
                 Message(

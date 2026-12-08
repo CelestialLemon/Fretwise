@@ -182,6 +182,8 @@ private fun DrillSetup(state: ChordChangesUiState, song: SongChordInfo?, actions
             // loop it was made in: clearing, adding, or picking another loop drops it.
             var selected by remember(state.songId) { mutableStateOf<Pair<Int, List<String>>?>(null) }
             val picked = selected?.takeIf { (_, loop) -> loop == state.chords }?.first
+            // Gone for good, or an Undo or a rebuilt loop would bring it back.
+            LaunchedEffect(state.chords) { if (selected?.second != state.chords) selected = null }
             if (state.chords.isEmpty()) {
                 EmptyLoop()
             } else {
