@@ -13,6 +13,12 @@
   "videoLayout": "widescreen",
   "videoShiftY": 130,
   "outputFilename": "03 - Ed Sheeran - Perfect (Play-Along).mp4",
+  "loops": [
+    { "name": "Verse", "chords": ["G", "Em", "C", "D"] },
+    { "name": "Chorus", "chords": ["Em", "C", "G", "D"] },
+    { "chords": ["C", "D"] },
+    { "chords": ["D", "Em"] }
+  ],
   "events": [
     {
       "c": "G",

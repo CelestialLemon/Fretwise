@@ -31,7 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -108,7 +108,7 @@ fun SongDetailSheet(
     onDelete: () -> Unit,
     onYouTube: () -> Unit,
     onMetronome: () -> Unit,
-    onChords: () -> Unit = {},
+    onChordChanges: () -> Unit = {},
     onPlayAlong: () -> Unit = {},
 ) {
     FretwiseSheet(onDismiss) { dismiss ->
@@ -171,12 +171,12 @@ fun SongDetailSheet(
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalButton(
-                        onClick = { dismiss(onChords) },
+                        onClick = { dismiss(onChordChanges) },
                         modifier = Modifier.weight(1f).height(48.dp),
                     ) {
-                        Icon(Icons.Rounded.GridView, null, Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Timer, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Chords")
+                        Text("Chord changes", maxLines = 1)
                     }
                     FilledTonalButton(
                         onClick = { dismiss(onMetronome) },
@@ -206,12 +206,12 @@ fun SongDetailSheet(
                 }
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(
-                    onClick = { dismiss(onChords) },
+                    onClick = { dismiss(onChordChanges) },
                     modifier = Modifier.fillMaxWidth().height(46.dp),
                 ) {
-                    Icon(Icons.Rounded.GridView, null, Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Timer, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Practice chords")
+                    Text("Chord changes")
                 }
             }
 

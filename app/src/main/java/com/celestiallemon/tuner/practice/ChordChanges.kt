@@ -181,6 +181,10 @@ data class ChordDrillResult(
 }
 
 data class ChordChangesUiState(
+    /** The song this loop belongs to, or null for free practice with any chord. Each has its own loop and tempo. */
+    val songId: String? = null,
+    /** The chords a loop is built from: the song's, or for free practice (empty here) the whole chord library. */
+    val palette: List<String> = emptyList(),
     val chords: List<String> = listOf("C", "G"),
     val bpm: Int = DefaultChordBpm,
     /** The chords the running (or last) drill was started with, which the stage shows. */
@@ -197,8 +201,9 @@ data class ChordChangesUiState(
 }
 
 /**
- * Standalone 1-minute chord changes. Owns its own audio stream, separate from the metronome, so it never changes the
- * metronome's tempo or anything song-linked. The chosen chords and tempo are kept in their own preferences file.
+ * 1-minute chord changes, free or for one song ([open]). Owns its own audio stream, separate from the metronome, so it
+ * never changes the metronome's tempo or anything song-linked. Each song's loop and tempo, and the free one's, are kept
+ * in their own preferences file.
  */
 class ChordChangesViewModel @JvmOverloads constructor(
     application: Application,
@@ -211,21 +216,50 @@ class ChordChangesViewModel @JvmOverloads constructor(
     private val _state = MutableStateFlow(loadSettings())
     val state: StateFlow<ChordChangesUiState> = _state.asStateFlow()
 
-    private fun loadSettings(): ChordChangesUiState {
+    private fun loadSettings(
+        songId: String? = null,
+        palette: List<String> = emptyList(),
+        defaultLoop: List<String> = listOf("C", "G"),
+    ): ChordChangesUiState {
         // An empty saved loop is a loop that was cleared, and stays empty; only a missing one gets the default.
-        val saved = prefs.getString("chords", null)
+        val saved = prefs.getString(chordsKey(songId), null)
             ?.split('|')
-            ?.filter { ChordLibrary.find(it) != null }
+            ?.filter { usable(it, songId, palette) }
             ?.take(MaxChordChanges)
+        // A song's first tempo is the free one, which is the closest thing to how fast you change chords now.
+        val bpm = prefs.getInt(bpmKey(songId), prefs.getInt(bpmKey(null), DefaultChordBpm))
         return ChordChangesUiState(
-            chords = saved ?: listOf("C", "G"),
-            bpm = prefs.getInt("bpm", DefaultChordBpm).coerceIn(MinBpm, MaxBpm),
+            songId = songId,
+            palette = palette,
+            chords = saved ?: defaultLoop.filter { usable(it, songId, palette) }.take(MaxChordChanges),
+            bpm = bpm.coerceIn(MinBpm, MaxBpm),
         )
     }
 
+    /** Free practice takes any chord with a diagram; a song takes its own chords, diagram or not. */
+    private fun usable(chord: String, songId: String?, palette: List<String>) =
+        if (songId == null) ChordLibrary.find(chord) != null else chord in palette
+
     private fun persist(s: ChordChangesUiState) = prefs.edit {
-        putString("chords", s.chords.joinToString("|"))
-        putInt("bpm", s.bpm)
+        putString(chordsKey(s.songId), s.chords.joinToString("|"))
+        putInt(bpmKey(s.songId), s.bpm)
+    }
+
+    /**
+     * Switches to [songId]'s loop and tempo, or with null, to free practice. [songChords] are the song's chords, which
+     * its loop is built from; a song without any is practiced with the whole chord library, like free practice, but
+     * still keeps its own loop. [defaultLoop] is the loop a song starts with before it has one of its own.
+     * A drill that's running stops first.
+     */
+    fun open(songId: String?, songChords: List<String> = emptyList(), defaultLoop: List<String> = emptyList()) {
+        val palette = if (songId == null) emptyList() else songChords.ifEmpty { ChordLibrary.allNames }
+        val current = _state.value
+        if (current.songId == songId && current.palette == palette) return
+        stop()
+        val fallback = defaultLoop.ifEmpty { if (songChords.isEmpty()) listOf("C", "G") else songChords.take(2) }
+        _state.value = loadSettings(songId, palette, fallback).copy(session = current.session)
+        // A song's first tempo comes from free practice; keep it, so changing that later doesn't move this song's.
+        if (songId != null && !prefs.contains(bpmKey(songId))) prefs.edit { putInt(bpmKey(songId), _state.value.bpm) }
     }
 
     /** Adds [chord] at the end of the loop, even if it's already in it. */
@@ -255,7 +289,8 @@ class ChordChangesViewModel @JvmOverloads constructor(
 
     /** Replaces the whole loop. It may be empty or not yet playable while it's being built; [start] waits for that. */
     fun setChords(chords: List<String>) {
-        val clean = chords.filter { ChordLibrary.find(it) != null }.take(MaxChordChanges)
+        val s = _state.value
+        val clean = chords.filter { usable(it, s.songId, s.palette) }.take(MaxChordChanges)
         _state.update { it.copy(chords = clean, result = null, cleared = null) }
         persist(_state.value)
     }
@@ -314,5 +349,9 @@ class ChordChangesViewModel @JvmOverloads constructor(
 
     companion object {
         const val PrefsName = "chord_changes"
+
+        /** Free practice keeps the keys it always had, so an existing loop carries over. */
+        private fun chordsKey(songId: String?) = if (songId == null) "chords" else "song.$songId.chords"
+        private fun bpmKey(songId: String?) = if (songId == null) "bpm" else "song.$songId.bpm"
     }
 }

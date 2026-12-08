@@ -102,18 +102,9 @@ class RepertoireLayoutTest {
             }
         }
 
-        assertNoTextTruncation(
-            "Chords",
-            "Diagrams & drills",
-            "Metronome",
-            "80 BPM · 4/4",
-            "Chord changes",
-            "1-minute drill",
-            "Strumming",
-            "Patterns & play-along",
-            "1 over · aim for 3",
-            maxLinesAllowed = 1,
-        )
+        // Three tools share a row, so a title may take two lines; nothing is cut off.
+        assertNoTextTruncation("Chord changes", "Strumming", "Metronome")
+        assertNoTextTruncation("1-minute drill", "Patterns", "80 BPM · 4/4", "1 over · aim for 3", maxLinesAllowed = 1)
 
         val l1Header = compose.onNode(hasClickAction() and hasText("Just picked up")).getBoundsInRoot()
         val capWarning = compose.onNodeWithText("1 over · aim for 3", useUnmergedTree = true).getBoundsInRoot()
@@ -159,14 +150,12 @@ class RepertoireLayoutTest {
         }
 
         assertNoTextTruncation(
-            "Chords",
-            "Diagrams & drills",
-            "Metronome",
-            "80 BPM · 4/4",
             "Chord changes",
             "1-minute drill",
             "Strumming",
-            "Patterns & play-along",
+            "Patterns",
+            "Metronome",
+            "80 BPM · 4/4",
         )
     }
 }

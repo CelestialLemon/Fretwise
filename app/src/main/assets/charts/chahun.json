@@ -13,6 +13,14 @@
   "videoLayout": "widescreen",
   "videoShiftY": 130,
   "outputFilename": "06 - Arijit Singh & Palak Muchhal - Chahun Main Ya Naa (Play-Along).mp4",
+  "loops": [
+    { "name": "Chorus", "chords": ["Am", "G", "F", "G"] },
+    { "name": "Intro", "chords": ["Am", "F", "G"] },
+    { "name": "Outro", "chords": ["Am", "Em", "G", "F", "E"] },
+    { "name": "Interlude", "chords": ["Am", "C", "Dm", "E"] },
+    { "chords": ["E", "Am"] },
+    { "chords": ["Dm", "C"] }
+  ],
   "events": [
     {
       "c": "Am",

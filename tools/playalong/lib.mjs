@@ -63,6 +63,9 @@ function strumPatternProblem(pattern) {
 
 // "TODO", "[TODO]", "TODO: ...", "TODO (...)", "TODO - ..." and "Capo TODO", but not "TODO DE TI" or "Sobre Todo (Live)":
 // it's also a word in Spanish song titles. The app applies the same rule when it imports a chart (ChartRepository.kt).
+/** The longest chord loop the app's chord changes take (MaxChordChanges in ChordChanges.kt). */
+const MAX_LOOP = 16;
+
 const isTodo = v => typeof v === 'string' && (/^\s*\[?todo(\s*([:(\[\]]|$)|\s+-|-\s)/i.test(v) || /\p{Ll}\s+TODO\s*$/u.test(v));
 
 /** Returns { errors, warnings, draft } for a parsed chart. `draft` lists what still needs a human check. */
@@ -103,6 +106,24 @@ export function validateChart(chart, { strictChords = false } = {}) {
     previous = e;
   });
   if (events.length && !events.some(e => isText(e?.section))) warnings.push('no event has a section, so the app will show no section chips or looping');
+
+  // Practice loops for the app's chord changes: a few chord orders worth drilling, e.g. the chorus or a hard change.
+  // The app refuses the whole chart if one is broken (ChartRepository.kt), with the same limits.
+  if (chart.loops !== undefined) {
+    const inSong = new Set(events.map(e => e?.c));
+    if (!Array.isArray(chart.loops)) errors.push('loops must be a list');
+    else chart.loops.forEach((loop, i) => {
+      const at = `loops[${i}]`;
+      if (loop?.name !== undefined && typeof loop.name !== 'string') errors.push(`${at}.name must be text`);
+      const chords = loop?.chords;
+      if (!Array.isArray(chords) || chords.length < 2 || chords.length > MAX_LOOP) errors.push(`${at}.chords must list 2 to ${MAX_LOOP} chords`);
+      else if (!chords.every(isText)) errors.push(`${at}.chords must be chord names`);
+      else if (new Set(chords).size < 2) errors.push(`${at} needs at least two different chords`);
+      else for (const c of chords) if (c === 'N.C.' || !inSong.has(c)) errors.push(`${at}: ${c} isn't a chord in events`);
+    });
+  } else if (events.length) {
+    warnings.push('no loops, so the app offers no ready-made chord changes for this song');
+  }
 
   if (chart.beatPoints !== undefined) {
     if (!Array.isArray(chart.beatPoints)) errors.push('beatPoints must be a list');
@@ -161,6 +182,7 @@ export function exportChart(chart) {
   const out = pick(chart, ['id', 'title', 'artist', 'keyLabel', 'capoLabel', 'bpm', 'bar1StartSec', 'timeSig', 'durationSec', 'outputFilename']);
   out.events = chart.events.map(e => pick(e, ['c', 'b', 'n', 'section', 'strum', 'letRing']));
   if (chart.beatPoints?.length) out.beatPoints = chart.beatPoints.map(p => pick(p, ['t', 'b']));
+  if (chart.loops?.length) out.loops = chart.loops.map(l => pick(l, ['name', 'chords']));
   return out;
 }
 

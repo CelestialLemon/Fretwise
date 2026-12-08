@@ -11,7 +11,6 @@ import com.celestiallemon.tuner.repertoire.BackupFormat
 import com.celestiallemon.tuner.repertoire.Level
 import com.celestiallemon.tuner.repertoire.Song
 import com.celestiallemon.tuner.repertoire.mergeBundledCharts
-import com.celestiallemon.tuner.ui.strumSlotIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -51,8 +50,6 @@ class PlayAlongTest {
             for (sec in sections) {
                 assertTrue("${file.name} section ${sec.name} end < start", sec.endSec >= sec.startSec)
             }
-            val prog = chart.practiceProgression()
-            assertTrue("${file.name} has empty progression", prog.isNotEmpty())
         }
     }
 
@@ -62,7 +59,6 @@ class PlayAlongTest {
         assertEquals(1, perfect.capoFret())
         assertEquals(TimeSignature.SixEight, perfect.timeSignature())
         assertEquals(190, perfect.roundedBpm)
-        assertEquals("waltz6", perfect.defaultStrumPattern().id)
         val firstSection = perfect.sections().first()
         assertEquals("Verse 1", firstSection.name)
         assertEquals(22.199, firstSection.startSec, 0.01)
@@ -123,26 +119,6 @@ class PlayAlongTest {
     }
 
     @Test
-    fun practiceProgressionPicksFullRepeatingChorusPhrase() {
-        val perfect = SongChart.decode(File(chartsDir, "perfect.json").readText())
-        val prog = perfect.practiceProgression()
-        assertEquals(listOf("Em", "C", "G", "D"), prog.map { it.chord })
-        assertEquals(listOf(6, 6, 6, 6), prog.map { it.beats })
-
-        // Mine's chorus repeats every 16 beats across 5 chords: C(4) G(4) D(4) Em(2) D(2).
-        val mine = SongChart.decode(File(chartsDir, "mine.json").readText())
-        val mineProg = mine.practiceProgression()
-        assertEquals(listOf("C", "G", "D", "Em", "D"), mineProg.map { it.chord })
-        assertEquals(listOf(4, 4, 4, 2, 2), mineProg.map { it.beats })
-
-        // Love Story's chorus uses 8-beat chords (C, G, Am, F) and must not stop after 2 chords.
-        val loveStory = SongChart.decode(File(chartsDir, "love_story.json").readText())
-        val loveProg = loveStory.practiceProgression()
-        assertTrue("Love Story progression should include at least 4 chords", loveProg.size >= 4)
-        assertTrue("Love Story progression should include Am and F", "Am" in loveProg.map { it.chord } && "F" in loveProg.map { it.chord })
-    }
-
-    @Test
     fun mergeBundledChartsNeverCreatesDuplicateIdsOrHijacksDifferentArtist() {
         val charts = chartsDir.listFiles { f -> f.extension == "json" }!!
             .sortedBy { it.name }
@@ -164,16 +140,6 @@ class PlayAlongTest {
         val mergedWithOther = mergeBundledCharts(listOf(otherMine), charts, 4_000L)
         assertNull(mergedWithOther.songs.first { it.id == "user-mine" }.chartId)
         assertEquals(1 + charts.size, mergedWithOther.songs.size)
-    }
-
-    @Test
-    fun strumSlotIndexCoversEveryOffbeatSlot() {
-        val visited = mutableSetOf<Int>()
-        for (beat in 0 until 4) {
-            visited += strumSlotIndex(beat, 0.1f, cycleBeats = 4, slotCount = 8)
-            visited += strumSlotIndex(beat, 0.6f, cycleBeats = 4, slotCount = 8)
-        }
-        assertEquals((0..7).toSet(), visited)
     }
 
     @Test

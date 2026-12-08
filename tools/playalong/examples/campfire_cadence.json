@@ -9,6 +9,10 @@
   "timeSig": "4/4",
   "durationSec": 18,
   "outputFilename": "Campfire Cadence (Play-Along).mp4",
+  "loops": [
+    { "name": "Verse", "chords": ["G", "Em", "C", "D"] },
+    { "chords": ["C", "D"] }
+  ],
   "events": [
     { "c": "G", "b": 0, "n": 4, "section": "Verse" },
     { "c": "Em", "b": 4, "n": 4 },

@@ -13,6 +13,14 @@
   "videoLayout": "widescreen",
   "videoShiftY": 170,
   "outputFilename": "01 - Taylor Swift - Mine (Play-Along).mp4",
+  "loops": [
+    { "name": "Verse", "chords": ["C", "G", "D", "Em"] },
+    { "name": "Pre-Chorus", "chords": ["C", "G", "D"] },
+    { "name": "Chorus", "chords": ["C", "G", "D", "Em", "D"] },
+    { "name": "Bridge", "chords": ["Em", "C", "D"] },
+    { "chords": ["Em", "D"] },
+    { "chords": ["D", "C"] }
+  ],
   "events": [
     {
       "c": "C",

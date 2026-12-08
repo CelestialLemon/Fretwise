@@ -1,5 +1,6 @@
 package com.celestiallemon.tuner
 
+import com.celestiallemon.tuner.playalong.ChartLoop
 import android.app.Application
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -21,7 +22,7 @@ import com.celestiallemon.tuner.repertoire.RepertoireUiState
 import com.celestiallemon.tuner.repertoire.Song
 import com.celestiallemon.tuner.repertoire.planDay
 import com.celestiallemon.tuner.ui.AppShell
-import com.celestiallemon.tuner.ui.ChordPracticeScreen
+import com.celestiallemon.tuner.ui.SongChordInfo
 import com.celestiallemon.tuner.ui.ChordChangesActions
 import com.celestiallemon.tuner.ui.ChordChangesScreen
 import com.celestiallemon.tuner.ui.StrummingActions
@@ -171,42 +172,25 @@ class ScreenshotTest {
     }
 
     @Test
-    fun chordPractice() {
-        val mine = sample("1", "Mine", "Taylor Swift", Level.L1, 121).copy(
-            chartId = "mine",
-            capoLabel = "No capo",
-            keyLabel = "Key of G",
-            chords = listOf("C", "G", "D", "Em"),
-        )
-        val chart = SongChart(
-            id = "mine",
-            title = "Mine",
-            artist = "Taylor Swift",
-            keyLabel = "Key of G",
-            capoLabel = "No capo",
-            bpm = 121.0,
-            timeSig = "4/4",
-            events = listOf(
-                ChordEvent("C", 0.0, 2.0, section = "Chorus"),
-                ChordEvent("G", 2.0, 2.0),
-                ChordEvent("D", 4.0, 2.0),
-                ChordEvent("Em", 6.0, 2.0),
+    fun chordPractice() = shell("12-chords", Tab.Practice, left = 1) {
+        // A song's chord changes: its loops from the chart, and its chords with their diagrams.
+        ChordChangesScreen(
+            ChordChangesUiState(songId = "1", palette = listOf("C", "G", "D", "Em"), chords = listOf("C", "G", "D", "Em", "D"), bpm = 80),
+            playhead = { null },
+            actions = ChordChangesActions(),
+            onBack = {},
+            song = SongChordInfo(
+                title = "Mine",
+                details = "No capo · Key of G",
+                loops = listOf(
+                    ChartLoop("Chorus", listOf("C", "G", "D", "Em", "D")),
+                    ChartLoop("Verse", listOf("C", "G", "D", "Em")),
+                    ChartLoop("Bridge", listOf("Em", "C", "D")),
+                    ChartLoop("", listOf("Em", "D")),
+                ),
+                canPlay = true,
             ),
         )
-        shell("12-chords", Tab.Practice, left = 1) {
-            ChordPracticeScreen(
-                songs = listOf(mine),
-                charts = mapOf("mine" to chart),
-                initialSongId = "1",
-                engine = null,
-                metronomePlaying = false,
-                onStartMetronome = { _, _ -> },
-                onDrillTempoChange = {},
-                onStopMetronome = {},
-                onBack = {},
-                onPlaySong = {},
-            )
-        }
     }
 
     @Test

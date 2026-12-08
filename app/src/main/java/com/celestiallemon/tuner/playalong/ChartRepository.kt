@@ -3,6 +3,7 @@ package com.celestiallemon.tuner.playalong
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import com.celestiallemon.tuner.practice.MaxChordChanges
 import com.celestiallemon.tuner.repertoire.Song
 import com.celestiallemon.tuner.repertoire.facts
 import kotlinx.coroutines.Dispatchers
@@ -121,8 +122,15 @@ object ChartRepository {
         chart.events.any { it.c.isBlank() || it.b < 0.0 || !(it.n > 0.0) } -> "invalid chord timing"
         chart.events.zipWithNext().any { (a, b) -> b.b <= a.b } -> "chords out of order"
         chart.beatPoints.zipWithNext().any { (a, b) -> b.t <= a.t || b.b <= a.b } -> "beat points out of order"
+        chart.loops.any { !validLoop(it, chart) } -> "invalid practice loop"
         !isPlainMp4Name(chart.outputFilename) -> "invalid video filename"
         else -> null
+    }
+
+    /** The same rule as `validateChart` in `tools/playalong/lib.mjs`: 2 to 16 of the song's chords, not all the same. */
+    private fun validLoop(loop: ChartLoop, chart: SongChart): Boolean {
+        val inSong = chart.uniqueChords().toSet()
+        return loop.chords.size in 2..MaxChordChanges && loop.chords.distinct().size >= 2 && loop.chords.all { it in inSong }
     }
 
     private fun isPlainMp4Name(name: String): Boolean =

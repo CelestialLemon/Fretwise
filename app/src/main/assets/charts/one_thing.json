@@ -13,6 +13,14 @@
   "videoLayout": "widescreen",
   "videoShiftY": 140,
   "outputFilename": "05 - One Direction - One Thing (Play-Along).mp4",
+  "loops": [
+    { "name": "Chorus", "chords": ["C", "F", "G", "C", "Am", "F", "G", "C"] },
+    { "name": "Verse", "chords": ["C", "G", "C", "F", "G", "Am", "F", "G"] },
+    { "name": "Pre-Chorus", "chords": ["F", "C", "Am", "G"] },
+    { "name": "Bridge", "chords": ["F", "Am", "C", "G"] },
+    { "chords": ["F", "G"] },
+    { "chords": ["Am", "F"] }
+  ],
   "events": [
     {
       "c": "C",

@@ -21,6 +21,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.celestiallemon.tuner.metronome.MetronomeViewModel
+import com.celestiallemon.tuner.playalong.ChartLoop
 import com.celestiallemon.tuner.practice.ChordChangesUiState
 import com.celestiallemon.tuner.practice.ChordChangesViewModel
 import com.celestiallemon.tuner.practice.ChordCountInBeats
@@ -37,6 +38,7 @@ import com.celestiallemon.tuner.practice.removeChordAt
 import com.celestiallemon.tuner.ui.ChordChangesActions
 import com.celestiallemon.tuner.ui.ChordChangesScreen
 import com.celestiallemon.tuner.ui.FretwiseTheme
+import com.celestiallemon.tuner.ui.SongChordInfo
 import com.celestiallemon.tuner.ui.LocalStillFrames
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -280,6 +282,103 @@ class ChordChangesTest {
         assertEquals(72, again.state.value.bpm)
         // Nothing went into the metronome's preferences.
         assertTrue(app.getSharedPreferences("metronome", Context.MODE_PRIVATE).all.isEmpty())
+    }
+
+    @Test
+    fun eachSongKeepsItsOwnLoopAndTempoBuiltFromItsChords() {
+        val mine = listOf("C", "G", "D", "Em")
+        val vm = viewModel()
+        vm.add("A")
+        vm.setBpm(72)
+        // A song starts on its first loop, at the free tempo, and only takes its own chords.
+        vm.open("mine", mine, defaultLoop = listOf("C", "G", "D", "Em", "D"))
+        assertEquals("mine", vm.state.value.songId)
+        assertEquals(mine, vm.state.value.palette)
+        assertEquals(listOf("C", "G", "D", "Em", "D"), vm.state.value.chords)
+        assertEquals(72, vm.state.value.bpm)
+        vm.add("F")
+        vm.setChords(listOf("Em", "A", "D"))
+        assertEquals("A isn't in the song", listOf("Em", "D"), vm.state.value.chords)
+        vm.setBpm(90)
+        // Free practice still has its own loop and tempo.
+        vm.open(null)
+        assertEquals(listOf("C", "G", "A"), vm.state.value.chords)
+        assertEquals(72, vm.state.value.bpm)
+        assertEquals(emptyList<String>(), vm.state.value.palette)
+        // Back on the song after an app restart, its loop and tempo are as left.
+        val again = viewModel()
+        again.open("mine", mine, defaultLoop = listOf("C", "G"))
+        assertEquals(listOf("Em", "D"), again.state.value.chords)
+        assertEquals(90, again.state.value.bpm)
+        // A song practiced at the tempo it started with keeps it when free practice's tempo changes.
+        again.open("perfect", listOf("G", "Em", "C", "D"))
+        assertEquals(72, again.state.value.bpm)
+        again.open(null)
+        again.setBpm(120)
+        again.open("perfect", listOf("G", "Em", "C", "D"))
+        assertEquals(72, again.state.value.bpm)
+        // A song without chords (typed in by hand) gets the whole library, but still its own loop.
+        again.open("manual", emptyList())
+        assertEquals(listOf("C", "G"), again.state.value.chords)
+        again.add("A")
+        assertEquals(listOf("C", "G", "A"), again.state.value.chords)
+    }
+
+    @Test
+    fun switchingSongsStopsTheDrill() {
+        val vm = viewModel()
+        vm.start()
+        assertTrue(vm.state.value.running)
+        vm.open(null)
+        assertTrue("Opening the same scope again leaves the drill alone", vm.state.value.running)
+        vm.open("mine", listOf("C", "G"))
+        assertFalse(vm.state.value.running)
+    }
+
+    @Test
+    fun aSongOffersItsLoopsAndChordsAndHandsOffToItsVideo() {
+        val state = mutableStateOf(ChordChangesUiState(songId = "mine", palette = listOf("C", "G", "D", "Em"), chords = listOf("C", "G")))
+        val picked = mutableListOf<List<String>>()
+        var stopped = 0
+        var played = 0
+        compose.setContent {
+            FretwiseTheme {
+                ChordChangesScreen(
+                    state = state.value,
+                    playhead = { null },
+                    actions = ChordChangesActions(
+                        setChords = { picked += it; state.value = state.value.copy(chords = it) },
+                        add = { state.value = state.value.copy(chords = state.value.chords + it) },
+                        stop = { stopped++ },
+                    ),
+                    onBack = {},
+                    song = SongChordInfo(
+                        title = "Mine",
+                        details = "No capo · Key of G",
+                        loops = listOf(ChartLoop("Chorus", listOf("C", "G", "D", "Em", "D")), ChartLoop("", listOf("Em", "D"))),
+                        canPlay = true,
+                    ),
+                    onPlaySong = { played++ },
+                )
+            }
+        }
+        compose.onNodeWithText("Mine").assertExists()
+        compose.onNodeWithText("Chord changes · No capo · Key of G").assertExists()
+        compose.onNodeWithText("FROM THE SONG").assertExists()
+        compose.onNodeWithText("QUICK PICKS").assertDoesNotExist()
+        compose.onNodeWithText("Chorus").performClick()
+        assertEquals(listOf(listOf("C", "G", "D", "Em", "D")), picked)
+        compose.onNodeWithText("Em ↔ D").performScrollTo().performClick()
+        assertEquals(listOf("Em", "D"), state.value.chords)
+        // The song's chords, with diagrams, rather than the whole library.
+        compose.onNodeWithText("CHORDS IN THIS SONG · TAP TO ADD").performScrollTo()
+        compose.onNodeWithContentDescription("Em chord diagram").assertExists()
+        compose.onNodeWithText("Am").assertDoesNotExist()
+        compose.onNodeWithContentDescription("D chord diagram").performScrollTo().performClick()
+        assertEquals(listOf("Em", "D", "D"), state.value.chords)
+        compose.onNodeWithText("Play song").performClick()
+        assertEquals(1, stopped)
+        assertEquals(1, played)
     }
 
     @Test

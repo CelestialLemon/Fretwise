@@ -13,6 +13,14 @@
   "videoLayout": "widescreen",
   "videoShiftY": 145,
   "outputFilename": "04 - Taylor Swift - Love Story (Play-Along).mp4",
+  "loops": [
+    { "name": "Chorus", "chords": ["C", "G", "Am", "F", "G"] },
+    { "name": "Verse", "chords": ["C", "F", "Am", "G"] },
+    { "name": "Pre-Chorus", "chords": ["F", "G", "Am", "C"] },
+    { "name": "Final Chorus", "chords": ["D", "A", "Bm", "G", "A"] },
+    { "chords": ["Am", "F"] },
+    { "chords": ["F", "G"] }
+  ],
   "events": [
     {
       "c": "C",
