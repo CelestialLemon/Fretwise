@@ -198,7 +198,9 @@ object ChartRepository {
                     if (file.picked) pickedChart = chart
                     val previous = known[chart.id]
                     val packaged = SongPackage.isPackage(file.name)
-                    fun videoMissing(name: String) = appVideos?.let { File(it, name) }?.takeIf { it.isFile && it.length() > 0 } == null
+                    // A video that failed to unpack last time is tried again, even if an older one is there.
+                    fun videoMissing(name: String) = appVideos == null || File(appVideos, retryMarker(name)).exists() ||
+                        File(appVideos, name).let { !it.isFile || it.length() == 0L }
                     // A deleted song's video comes back only with its picked file.
                     val wantsVideo = file.picked || chart.id !in removed
                     // A built-in song's file (saved on another phone) brings only its video: the app has the chart.
@@ -286,16 +288,24 @@ object ChartRepository {
             }
         }
 
-    private fun unpackOrReject(context: Context, video: PackagedVideo): RejectedChart? = try {
-        unpackVideo(context, video)
-        null
-    } catch (e: SongPackage.Unreadable) {
-        RejectedChart(video.fileName, e.message.orEmpty(), video.chartId)
-    } catch (e: IOException) {
-        RejectedChart(video.fileName, "its video couldn't be unpacked", video.chartId)
-    } catch (e: SecurityException) {
-        RejectedChart(video.fileName, "no permission to read it", video.chartId)
+    private fun unpackOrReject(context: Context, video: PackagedVideo): RejectedChart? {
+        val marker = context.getExternalFilesDir("videos")?.let { File(it, retryMarker(video.outputFilename)) }
+        val problem = try {
+            unpackVideo(context, video)
+            null
+        } catch (e: SongPackage.Unreadable) {
+            e.message.orEmpty()
+        } catch (e: IOException) {
+            "its video couldn't be unpacked"
+        } catch (e: SecurityException) {
+            "no permission to read it"
+        }
+        // The chart is saved anyway, so nothing else would tell the next sync that its video is still to come.
+        runCatching { if (problem == null) marker?.delete() else marker?.createNewFile() }
+        return problem?.let { RejectedChart(video.fileName, it, video.chartId) }
     }
+
+    private fun retryMarker(videoName: String) = "$videoName.retry"
 
     /**
      * Unpacks [video] into the app's videos folder, through a temp file, so a video there is always whole. A song file

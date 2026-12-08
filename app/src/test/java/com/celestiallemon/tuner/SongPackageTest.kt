@@ -297,6 +297,27 @@ class SongPackageTest {
     }
 
     @Test
+    fun aRevisedSongsVideoThatFailedIsTriedAgainByTheNextSync() {
+        File(videosDir, "campfire.fretwise").writeBytes(pack(chart))
+        sync()
+        val revised = chart.copy(bpm = 104.0)
+        val newVideo = ByteArray(2_000) { 9 }
+        File(videosDir, "campfire.fretwise").writeBytes(pack(revised, newVideo))
+        SongPackage.maxVideoBytes = 1000
+        try {
+            val failed = scan()
+            assertEquals(1, runBlocking { ChartRepository.saveImported(app, failed.toSave, failed.videos) }.size)
+            assertEquals(revised, ChartRepository.loadByIdWithSource(app, "campfire")?.chart)
+        } finally {
+            SongPackage.maxVideoBytes = 4L * 1024 * 1024 * 1024
+        }
+        // The chart is already saved, but the video is still owed.
+        assertEquals(1, sync().videos.size)
+        assertArrayEquals(newVideo, File(videosDir, "Campfire.mp4").readBytes())
+        assertEquals(emptyList<Any>(), sync().videos)
+    }
+
+    @Test
     fun anEmptyVideoNeverReplacesOne() {
         sync(listOf(PickedFile("campfire.fretwise") { ByteArrayInputStream(pack(chart)) }))
         sync(listOf(PickedFile("campfire.fretwise") { ByteArrayInputStream(pack(chart, video = ByteArray(0))) }))
