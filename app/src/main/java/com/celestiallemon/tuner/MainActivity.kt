@@ -43,9 +43,9 @@ import com.celestiallemon.tuner.repertoire.Song
 import com.celestiallemon.tuner.ui.AppShell
 import com.celestiallemon.tuner.ui.ChordChangesActions
 import com.celestiallemon.tuner.ui.ChordChangesScreen
+import com.celestiallemon.tuner.ui.SongChordInfo
 import com.celestiallemon.tuner.ui.StrummingActions
 import com.celestiallemon.tuner.ui.StrummingScreen
-import com.celestiallemon.tuner.ui.ChordPracticeScreen
 import com.celestiallemon.tuner.ui.FretwiseTheme
 import com.celestiallemon.tuner.ui.MetronomeScreen
 import com.celestiallemon.tuner.ui.Motion
@@ -57,9 +57,9 @@ import com.celestiallemon.tuner.ui.TunerScreen
 
 private sealed interface PracticeRoute {
     data object Home : PracticeRoute
-    data class Chords(val songId: String?) : PracticeRoute
     data object Metronome : PracticeRoute
-    data object ChordChanges : PracticeRoute
+    /** 1-minute chord changes for a song, or with null, free practice. */
+    data class ChordChanges(val songId: String?) : PracticeRoute
     data object Strumming : PracticeRoute
 }
 
@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
         }
         val initialRoute: PracticeRoute = when {
             rawTab.equals("Metronome", true) -> PracticeRoute.Metronome
-            rawTab.equals("ChordChanges", true) -> PracticeRoute.ChordChanges
+            rawTab.equals("ChordChanges", true) -> PracticeRoute.ChordChanges(null)
             rawTab.equals("Strumming", true) -> PracticeRoute.Strumming
             else -> PracticeRoute.Home
         }
@@ -105,6 +105,21 @@ class MainActivity : ComponentActivity() {
                 val repertoireState by repertoire.state.collectAsStateWithLifecycle()
                 val chordChangesState by chordChanges.state.collectAsStateWithLifecycle()
                 val strummingState by strumming.state.collectAsStateWithLifecycle()
+
+                /**
+                 * Opens chord changes for [song], built from its chart's chords and loops (or the chords typed in for
+                 * it), or with null, free practice.
+                 */
+                fun openChordChanges(song: Song?) {
+                    metronome.stop()
+                    val chart = song?.let(repertoireState::chartFor)
+                    chordChanges.open(
+                        songId = song?.id,
+                        songChords = chart?.uniqueChords()?.ifEmpty { null } ?: song?.chords.orEmpty(),
+                        defaultLoop = chart?.loops?.firstOrNull()?.chords.orEmpty(),
+                    )
+                    practiceRoute = PracticeRoute.ChordChanges(song?.id)
+                }
 
                 val playAlongLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.StartActivityForResult(),
@@ -127,7 +142,7 @@ class MainActivity : ComponentActivity() {
                         repertoire.refreshVideoFolder()
                         if (data.getBooleanExtra(PlayAlongActivity.RESULT_OPEN_CHORDS, false)) {
                             tab = Tab.Practice
-                            practiceRoute = PracticeRoute.Chords(songId)
+                            openChordChanges(repertoireState.song(songId))
                         }
                     }
                 }
@@ -158,7 +173,7 @@ class MainActivity : ComponentActivity() {
                 // the Tuner tab) stops it straight away, without waiting for the exit animation.
                 LaunchedEffect(tab, practiceRoute) {
                     val onPractice = tab == Tab.Practice
-                    if (!onPractice || practiceRoute != PracticeRoute.ChordChanges) chordChanges.stop()
+                    if (!onPractice || practiceRoute !is PracticeRoute.ChordChanges) chordChanges.stop()
                     if (!onPractice || practiceRoute != PracticeRoute.Strumming) strumming.stop()
                 }
                 LifecycleResumeEffect(Unit) {
@@ -217,14 +232,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                             practiceRoute = PracticeRoute.Metronome
                                         },
-                                        openChords = { song ->
-                                            metronome.stop()
-                                            practiceRoute = PracticeRoute.Chords(song?.id)
-                                        },
-                                        openChordChanges = {
-                                            metronome.stop()
-                                            practiceRoute = PracticeRoute.ChordChanges
-                                        },
+                                        openChordChanges = ::openChordChanges,
                                         openStrumming = {
                                             metronome.stop()
                                             practiceRoute = PracticeRoute.Strumming
@@ -234,25 +242,20 @@ class MainActivity : ComponentActivity() {
                                         importBundled = repertoire::importBundledCharts,
                                     ),
                                 )
-                                is PracticeRoute.Chords -> ChordPracticeScreen(
-                                    songs = repertoireState.songs,
-                                    charts = repertoireState.charts,
-                                    initialSongId = route.songId,
-                                    engine = metronome.engine,
-                                    metronomePlaying = metronomeState.playing,
-                                    onStartMetronome = { bpm, sig ->
-                                        metronome.setSignature(sig)
-                                        metronome.setBpm(bpm)
-                                        metronome.play()
-                                    },
-                                    onDrillTempoChange = metronome::setBpm,
-                                    onStopMetronome = metronome::stop,
-                                    onBack = { practiceRoute = PracticeRoute.Home },
-                                    onPlaySong = ::launchPlayAlong,
-                                )
-                                PracticeRoute.ChordChanges -> {
+                                is PracticeRoute.ChordChanges -> {
                                     DisposableEffect(Unit) { onDispose { chordChanges.stop() } }
+                                    val song = repertoireState.song(route.songId)
+                                    val chart = song?.let(repertoireState::chartFor)
                                     ChordChangesScreen(
+                                        song = song?.let {
+                                            SongChordInfo(
+                                                title = it.title,
+                                                details = listOf(it.capoLabel, it.keyLabel).filter(String::isNotBlank).joinToString(" · "),
+                                                loops = chart?.loops.orEmpty(),
+                                                canPlay = it.hasPlayAlong,
+                                            )
+                                        },
+                                        onPlaySong = { song?.let(::launchPlayAlong) },
                                         state = chordChangesState,
                                         playhead = chordChanges::playhead,
                                         actions = ChordChangesActions(

@@ -12,6 +12,13 @@
   "videoPath": "raw/speak_now.mp4",
   "videoLayout": "square",
   "outputFilename": "02 - Taylor Swift - Speak Now (Play-Along).mp4",
+  "loops": [
+    { "name": "Verse & Chorus", "chords": ["G", "D", "Am", "C"] },
+    { "name": "Pre-Chorus", "chords": ["Am", "C", "G", "D"] },
+    { "name": "Bridge", "chords": ["Em", "C", "G", "D"] },
+    { "chords": ["C", "G"] },
+    { "chords": ["Am", "C"] }
+  ],
   "events": [
     {
       "c": "G",

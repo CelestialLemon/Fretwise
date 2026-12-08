@@ -52,7 +52,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.ImportExport
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -125,9 +124,8 @@ class RepertoireActions(
     val confirmImport: () -> Unit = {},
     val cancelImport: () -> Unit = {},
     val openMetronome: (Song?) -> Unit = {},
-    val openChords: (Song?) -> Unit = {},
-    /** Standalone 1-minute chord changes (not tied to a song). */
-    val openChordChanges: () -> Unit = {},
+    /** 1-minute chord changes for a song, built from its chords and loops, or with null, free practice with any chord. */
+    val openChordChanges: (Song?) -> Unit = {},
     /** Standalone strumming patterns and play-along. */
     val openStrumming: () -> Unit = {},
     val openPlayAlong: (Song) -> Unit = {},
@@ -227,9 +225,8 @@ fun RepertoireScreen(
                         metronomeBpm = metronomeBpm,
                         metronomeSignature = metronomeSignature,
                         metronomePlaying = metronomePlaying,
-                        onChords = { actions.openChords(null) },
                         onMetronome = { actions.openMetronome(null) },
-                        onChordChanges = actions.openChordChanges,
+                        onChordChanges = { actions.openChordChanges(null) },
                         onStrumming = actions.openStrumming,
                         modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 4.dp),
                     )
@@ -270,13 +267,8 @@ fun RepertoireScreen(
                     metronomeBpm = metronomeBpm,
                     metronomeSignature = metronomeSignature,
                     metronomePlaying = metronomePlaying,
-                    onChords = {
-                        val nextUp = state.todaySongs.firstOrNull { (_, s) -> !s.practicedOn(state.today) }?.second
-                            ?: state.todaySongs.firstOrNull()?.second
-                        actions.openChords(nextUp)
-                    },
                     onMetronome = { actions.openMetronome(null) },
-                    onChordChanges = actions.openChordChanges,
+                    onChordChanges = { actions.openChordChanges(null) },
                     onStrumming = actions.openStrumming,
                     modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 4.dp),
                 )
@@ -336,9 +328,9 @@ fun RepertoireScreen(
                 detailId = null
                 actions.openMetronome(song)
             },
-            onChords = {
+            onChordChanges = {
                 detailId = null
-                actions.openChords(song)
+                actions.openChordChanges(song)
             },
             onPlayAlong = {
                 detailId = null
@@ -399,49 +391,37 @@ private fun PracticeToolsRow(
     metronomeBpm: Int,
     metronomeSignature: String,
     metronomePlaying: Boolean,
-    onChords: () -> Unit,
     onMetronome: () -> Unit,
     onChordChanges: () -> Unit,
     onStrumming: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PracticeToolCard(
-                icon = Icons.Rounded.GridView,
-                title = "Chords",
-                subtitle = "Diagrams & drills",
-                badge = null,
-                onClick = onChords,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
-            PracticeToolCard(
-                icon = Icons.Rounded.Metronome,
-                title = "Metronome",
-                subtitle = "$metronomeBpm BPM · $metronomeSignature",
-                badge = if (metronomePlaying) ({ PlayingDot() }) else null,
-                onClick = onMetronome,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
-        }
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PracticeToolCard(
-                icon = Icons.Rounded.Timer,
-                title = "Chord changes",
-                subtitle = "1-minute drill",
-                badge = null,
-                onClick = onChordChanges,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
-            PracticeToolCard(
-                icon = Icons.Rounded.ImportExport,
-                title = "Strumming",
-                subtitle = "Patterns & play-along",
-                badge = null,
-                onClick = onStrumming,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
-        }
+    // A song's own chord changes open from its sheet; these are the tools on their own.
+    Row(modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PracticeToolCard(
+            icon = Icons.Rounded.Timer,
+            title = "Chord changes",
+            subtitle = "1-minute drill",
+            badge = null,
+            onClick = onChordChanges,
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+        )
+        PracticeToolCard(
+            icon = Icons.Rounded.ImportExport,
+            title = "Strumming",
+            subtitle = "Patterns",
+            badge = null,
+            onClick = onStrumming,
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+        )
+        PracticeToolCard(
+            icon = Icons.Rounded.Metronome,
+            title = "Metronome",
+            subtitle = "$metronomeBpm BPM · $metronomeSignature",
+            badge = if (metronomePlaying) ({ PlayingDot() }) else null,
+            onClick = onMetronome,
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+        )
     }
 }
 
@@ -462,7 +442,7 @@ private fun PracticeToolCard(
         color = MaterialTheme.colorScheme.surfaceContainer,
         interactionSource = interaction,
     ) {
-        // Icon above the text keeps the full card width for labels so all 4 quick-tool cards stay legible on narrow
+        // Icon above the text keeps the full card width for labels so the three tool cards stay legible on narrow
         // screens and large fonts without pushing the repertoire header down into the FAB.
         Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

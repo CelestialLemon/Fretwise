@@ -42,10 +42,15 @@ internal fun SongSection.loopStartAtVideoEnd(durationMs: Long): Long? {
     return startMs.takeIf { it in 0 until durationMs && endMs > it }
 }
 
-/** One step in a chord-change drill loop. */
-data class ProgressionStep(
-    val chord: String,
-    val beats: Int,
+/**
+ * A chord order worth drilling from a song, e.g. its chorus or one hard change, picked by whoever made the chart.
+ * Each chord gets one beat in the chord-change drill; a chord listed twice in a row is held for two.
+ */
+@Serializable
+data class ChartLoop(
+    /** What part of the song it's from, e.g. "Chorus"; blank for a plain change. */
+    val name: String = "",
+    val chords: List<String> = emptyList(),
 )
 
 /**
@@ -66,6 +71,8 @@ data class SongChart(
     val outputFilename: String = "",
     val events: List<ChordEvent> = emptyList(),
     val beatPoints: List<BeatPoint> = emptyList(),
+    /** Ready-made loops for the song's chord changes. */
+    val loops: List<ChartLoop> = emptyList(),
 ) {
     val roundedBpm: Int get() = bpm.roundToInt().coerceIn(30, 250)
 
@@ -169,69 +176,6 @@ data class SongChart(
                 endSec = endSec,
                 chords = sectionChords,
             )
-        }
-    }
-
-    /**
-     * Picks a concise 4-to-8 chord progression loop from the main Chorus (avoiding Pre-Chorus / Soft Chorus),
-     * falling back to Verse or Intro, bounded to that section so chord practice drills the real groove.
-     */
-    fun practiceProgression(): List<ProgressionStep> {
-        val playable = events.filter { it.c.isNotBlank() && !it.c.equals("N.C.", ignoreCase = true) }
-        if (playable.isEmpty()) return emptyList()
-
-        fun isMainChorus(label: String?): Boolean {
-            val s = label?.trim() ?: return false
-            if (s.equals("Chorus", ignoreCase = true)) return true
-            return s.contains("Chorus", ignoreCase = true) &&
-                !s.contains("Pre", ignoreCase = true) &&
-                !s.contains("Soft", ignoreCase = true)
-        }
-
-        val anchorIdx = events.indexOfFirst { isMainChorus(it.section) }
-            .takeIf { it >= 0 }
-            ?: events.indexOfFirst { it.section?.contains("Chorus", ignoreCase = true) == true && !it.section.contains("Pre", ignoreCase = true) }
-                .takeIf { it >= 0 }
-            ?: events.indexOfFirst { it.section?.contains("Verse", ignoreCase = true) == true }
-                .takeIf { it >= 0 }
-            ?: 0
-
-        // Bound the candidate window strictly to the selected section.
-        val nextSectionOffset = events.drop(anchorIdx + 1).indexOfFirst { !it.section.isNullOrBlank() }
-        val sectionEndIdx = if (nextSectionOffset >= 0) anchorIdx + 1 + nextSectionOffset else events.size
-        val sectionPlayable = events.subList(anchorIdx, sectionEndIdx)
-            .filter { it.c.isNotBlank() && !it.c.equals("N.C.", ignoreCase = true) }
-
-        val barBeats = timeSignature().beats
-        val targetLoopBeats = barBeats * 4
-
-        // Prefer the shortest repeating phrase (2..8 events) inside the section (e.g. 5-chord 16-beat chorus in Mine).
-        val repeated = (2..minOf(8, sectionPlayable.size / 2)).firstOrNull { len ->
-            val head = sectionPlayable.subList(0, len)
-            val next = sectionPlayable.subList(len, len * 2)
-            head.zip(next).all { (a, b) -> a.c == b.c && a.n == b.n }
-        }?.let { sectionPlayable.take(it) }
-
-        val chosen = repeated ?: buildList {
-            var total = 0.0
-            for (ev in sectionPlayable.take(8)) {
-                add(ev)
-                total += ev.n
-                if (size >= 4 && total >= targetLoopBeats) break
-            }
-        }
-        return chosen.map { ev ->
-            val beats = ev.n.roundToInt().coerceIn(2, maxOf(barBeats * 2, 8))
-            ProgressionStep(ev.c, beats)
-        }
-    }
-
-    /** Suggested strumming pattern for chord-practice drills. */
-    fun defaultStrumPattern(): StrumPattern = when (timeSignature()) {
-        TimeSignature.SixEight -> ChordLibrary.patternFor("waltz6")
-        else -> {
-            val avgBeats = practiceProgression().map { it.beats }.average()
-            if (avgBeats <= 2.2) ChordLibrary.patternFor("twoBeat") else ChordLibrary.patternFor("fourBeat")
         }
     }
 

@@ -121,6 +121,14 @@ test('validate rejects broken charts', () => {
     [{ beatPoints: [{ t: '0', b: 0 }] }, /beatPoints\[0\]/],
     // Values that would hang the renderer.
     ...[-1, 0, 0.1, 17, '1', null].map(beatsPerDot => [{ beatsPerDot }, /beatsPerDot/]),
+    // Practice loops: the app refuses the chart if one is broken.
+    [{ loops: {} }, /loops must/],
+    [{ loops: [{ chords: ['G'] }] }, /loops\[0\]\.chords/],
+    [{ loops: [{ chords: Array(17).fill('G').map((c, i) => (i % 2 ? 'C' : c)) }] }, /loops\[0\]\.chords/],
+    [{ loops: [{ chords: ['G', 'G'] }] }, /loops\[0\] needs/],
+    [{ loops: [{ chords: ['G', 'F'] }] }, /loops\[0\]: F/],
+    [{ loops: [{ chords: ['G', 7] }] }, /loops\[0\]\.chords/],
+    [{ loops: [{ name: 3, chords: ['G', 'C'] }] }, /loops\[0\]\.name/],
     ...['../x.mp4', 'a/b.mp4', 'a\\b.mp4', 'x.mkv', '.mp4', 'what?.mp4', ''].map(f => [{ outputFilename: f }, /outputFilename/]),
   ];
   for (const [change, pattern] of broken) {
@@ -134,9 +142,17 @@ test('validate rejects broken charts', () => {
   assert.ok(!fs.existsSync(at('never.json')));
 });
 
+test('loops reach the app, and a chart without them only gets a warning', () => {
+  ok(cli('export-chart', EXAMPLE, '--out', at('loops_app.json')));
+  assert.deepEqual(readChart(at('loops_app.json')).loops, example.loops);
+  const { errors, warnings } = validateChart({ ...example, loops: undefined });
+  assert.deepEqual(errors, []);
+  assert.match(warnings.join('\n'), /no loops/);
+});
+
 test('section and strum can be null, like in the app', () => {
   const events = [{ c: 'G', b: 0, n: 4, section: null, strum: null }];
-  const file = write('nulls.json', { ...example, events });
+  const file = write('nulls.json', { ...example, events, loops: [] });
   ok(cli('validate', file));
   ok(cli('export-chart', file, '--out', at('nulls_app.json')));
   assert.deepEqual(readChart(at('nulls_app.json')).events, events); // ChartImportTest.kt reads such a chart.
@@ -236,7 +252,7 @@ test('the count-in lasts one bar of the song', async () => {
 });
 
 test('validate warns about chords without a diagram', () => {
-  const file = write('chords.json', { ...example, events: [{ c: 'Gadd13', b: 0, n: 4 }] });
+  const file = write('chords.json', { ...example, events: [{ c: 'Gadd13', b: 0, n: 4 }], loops: [] });
   assert.match(ok(cli('validate', file)).out, /warning: Gadd13/);
   fails(cli('validate', file, '--strict-chords'), /error: Gadd13/);
 });

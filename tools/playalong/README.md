@@ -87,7 +87,9 @@ Fix the copy by ear, using a chord sheet if you have one, in this order:
 3. **Chords** (`events`), written as the shapes to play with that capo.
 4. **Sections**: add `"section": "Verse 1"` to the chord each one starts on. The app uses them for its chips and loops.
 5. **Strumming**, where the default doesn't fit.
-6. Delete the `_draft` block. Until then, `export-chart` and `push` refuse the chart.
+6. **Loops** to practice: the song's chord changes worth drilling, such as each section's progression and any awkward
+   pair. The app offers them on the song's Chord changes page.
+7. Delete the `_draft` block. Until then, `export-chart` and `push` refuse the chart.
 
 | Field | Meaning |
 | --- | --- |
@@ -96,6 +98,7 @@ Fix the copy by ear, using a chord sheet if you have one, in this order:
 | `bpm`, `timeSig`, `bar1StartSec`, `durationSec` | `timeSig` is `2/4`, `3/4`, `4/4` or `6/8` |
 | `outputFilename` | Name of the rendered `.mp4` |
 | `events` | `{"c": chord, "b": start beat, "n": beats}`, plus optional `section`, `strum` and `letRing`. Beat 0 is bar 1; `"N.C."` is no chord |
+| `loops` | Optional `[{"name": "Chorus", "chords": ["C", "G", "Am", "F"]}]`: chord changes to practice, one chord per beat. 2 to 16 chords, at least two different, all from `events`; repeat a chord to hold it. `validate` warns when there are none |
 | `beatPoints` | Optional `[{"t": seconds, "b": beat}, ...]` for a tempo that changes |
 | `lyrics` | Optional, video only: `[{"startSec", "endSec", "text", "soft"}]`. Never leaves your computer except inside the video |
 | `videoPath`, `videoLayout`, `videoShiftY`, `ppb`, `beatsPerDot`, `strumPatterns`, `customChords` | Video only. `videoLayout` is `widescreen` (default), `square` or `full_noshift`; `ppb` is pixels per beat |

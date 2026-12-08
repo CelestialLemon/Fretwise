@@ -17,6 +17,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.celestiallemon.tuner.playalong.BeatPoint
+import com.celestiallemon.tuner.playalong.ChartLoop
 import com.celestiallemon.tuner.playalong.ChartImportResult
 import com.celestiallemon.tuner.playalong.ChartRepository
 import com.celestiallemon.tuner.playalong.ChartSource
@@ -110,7 +111,16 @@ class ChartImportTest {
         for (chart in bundled) {
             assertNull(chart.id, ChartRepository.validateChart(chart))
             assertFalse("lyrics" in app.assets.open("charts/${chart.id}.json").bufferedReader().use { it.readText() })
+            assertTrue("${chart.id} comes with loops to practice", chart.loops.isNotEmpty())
         }
+    }
+
+    @Test
+    fun aChartsLoopsSurviveImport() {
+        val looped = chart.copy(loops = listOf(ChartLoop("Verse", listOf("G", "C", "G", "G")), ChartLoop("", listOf("C", "G"))))
+        push(looped)
+        assertEquals(listOf(looped), import().added)
+        assertEquals(looped.loops, loadById("campfire")?.loops)
     }
 
     @Test
@@ -143,12 +153,18 @@ class ChartImportTest {
         push(chart.copy(beatPoints = listOf(BeatPoint(0.0, 0.0), BeatPoint(2.0, 4.0), BeatPoint(1.0, 8.0))), "bad-beats.json")
         push(chart.copy(events = emptyList()), "no-chords.json")
         push(chart.copy(bpm = 0.0), "no-tempo.json")
+        push(chart.copy(loops = listOf(ChartLoop("Verse", listOf("G", "D")))), "loop-off-song.json")
+        push(chart.copy(loops = listOf(ChartLoop("Verse", listOf("G", "G")))), "loop-one-chord.json")
+        push(chart.copy(loops = listOf(ChartLoop("Verse", List(17) { if (it % 2 == 0) "G" else "C" }))), "loop-too-long.json")
         File(pushedDir, "fretwise-backup.json").writeText(BackupFormat.encode(listOf(song("x", "X"))))
         File(pushedDir, "half-pushed.json.part").writeText("{")
 
         val result = import()
         assertEquals(
-            setOf("malformed.json", "not-a-chart.json", "bad-id.json", "bad-video.json", "bad-beats.json", "no-chords.json", "no-tempo.json"),
+            setOf(
+                "malformed.json", "not-a-chart.json", "bad-id.json", "bad-video.json", "bad-beats.json", "no-chords.json", "no-tempo.json",
+                "loop-off-song.json", "loop-one-chord.json", "loop-too-long.json",
+            ),
             result.rejected.map { it.fileName }.toSet(),
         )
         assertEquals(emptyList<SongChart>(), result.added + ChartRepository.loadImported(app))

@@ -202,52 +202,45 @@ class PracticeEntryTest {
     }
 
     @Test
-    fun aSongOpensItsOwnChordDrillOnTheMetronomeAndHandsOffToPlayAlong() {
+    fun aSongOpensItsOwnChordChangesAndHandsOffToPlayAlong() {
         val repertoire = vm<RepertoireViewModel>()
         val metronome = vm<MetronomeViewModel>()
+        val chords = vm<ChordChangesViewModel>()
         compose.waitUntil(10_000) { repertoire.state.value.loaded && repertoire.state.value.songs.any { it.chartId == "mine" } }
         val song = repertoire.state.value.songs.single { it.chartId == "mine" }
-        val chart = assertNotNull(repertoire.state.value.charts["mine"]).let { repertoire.state.value.charts.getValue("mine") }
+        val chart = repertoire.state.value.charts.getValue("mine")
         assertEquals("Mine", song.title)
 
-        // Open the song from the list: its sheet offers the song's chords.
+        // Open the song from the list: its sheet offers the song's chord changes.
         compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText("Mine"))
         compose.onAllNodesWithText("Mine").onFirst().performClick()
         compose.onNodeWithText("Play Along Video").assertExists()
-        compose.onNode(hasText("Chords") and hasClickAction() and !hasText("Diagrams & drills")).performClick()
+        compose.onNode(hasText("Chord changes") and hasClickAction() and !hasText("1-minute drill")).performClick()
 
-        // The song-linked chord drill: titled with the song (also the selected song chip), at 70% of the song's
-        // tempo, on the metronome.
-        compose.onNode(hasText("Mine") and !hasClickAction()).assertExists()
-        compose.onNode(hasText("Mine") and isSelected()).assertExists()
-        compose.onNodeWithText("No capo · Key of G").assertExists()
-        compose.onNodeWithText("Progression").assertExists()
-        // ChordPracticeScreen polls the metronome with while(true) withFrameNanos, which never settles under
-        // Compose's auto-advancing test clock while the drill is playing.
-        compose.onNodeWithText("Start drill").performScrollTo()
+        // Titled with the song, on the loops from its chart and built from its chords.
+        compose.onNodeWithText("Chord changes · No capo · Key of G").assertExists()
+        compose.onNodeWithText("FROM THE SONG").assertExists()
+        assertEquals(song.id, chords.state.value.songId)
+        assertEquals(chart.uniqueChords(), chords.state.value.palette)
+        assertEquals(chart.loops.first().chords, chords.state.value.chords)
+
+        // The drill plays on its own stream, never the metronome. Its stage animates every frame, which never
+        // settles under Compose's auto-advancing test clock.
         compose.mainClock.autoAdvance = false
         try {
-            compose.onNodeWithText("Start drill").performClick()
+            compose.onNodeWithText("Start 1-minute drill").performClick()
             compose.mainClock.advanceTimeByFrame()
-            compose.mainClock.advanceTimeByFrame()
-            val songBpm = song.bpm ?: chart.roundedBpm
-            assertTrue(metronome.state.value.playing)
-            assertTrue(metronome.engine.isRunning)
-            assertEquals((songBpm * 0.7f).roundToInt(), metronome.state.value.bpm)
-            assertEquals(metronome.state.value.bpm, metronome.engine.bpm)
-            assertEquals(TimeSignature.FourFour, metronome.state.value.signature)
-            // The metronome's BeatClock is ticking: a beat has reached the (real-time) speaker.
-            assertTrue("a metronome beat is heard", waitUntil { metronome.engine.playheadBeat() != null })
-            compose.mainClock.advanceTimeByFrame()
-            compose.onNodeWithText("Stop drill").assertExists()
+            assertTrue(chords.state.value.running)
+            assertFalse(metronome.state.value.playing)
 
-            // Play song: the metronome stops and the play-along screen opens for this song.
+            // Play song: the drill stops and the play-along screen opens for this song.
             compose.onNodeWithText("Play song").performClick()
             compose.mainClock.advanceTimeByFrame()
         } finally {
             compose.mainClock.autoAdvance = true
         }
         compose.waitForIdle()
+        assertFalse(chords.state.value.running)
         assertFalse(metronome.state.value.playing)
         assertFalse(metronome.engine.isRunning)
         var started: Intent? = null
