@@ -325,6 +325,59 @@ class ChordChangesTest {
     }
 
     @Test
+    fun aSongWhoseChordsChangedGetsItsNewLoopNotAnEmptyOne() {
+        val vm = viewModel()
+        vm.open("mine", listOf("C", "G", "D"), defaultLoop = listOf("C", "G"))
+        vm.setChords(listOf("G", "D"))
+        // The chart is transposed: none of the saved chords are in the song any more.
+        val again = viewModel()
+        again.open("mine", listOf("A", "E", "B"), defaultLoop = listOf("A", "E"))
+        assertEquals(listOf("A", "E"), again.state.value.chords)
+        // A loop the user cleared stays cleared.
+        again.clear()
+        assertEquals(emptyList<String>(), viewModel().also { it.open("mine", listOf("A", "E", "B"), listOf("A", "E")) }.state.value.chords)
+    }
+
+    @Test
+    fun comingBackToAFinishedDrillStartsAtTheSetup() {
+        val engine = CapturingEngine()
+        val vm = make { ChordChangesViewModel(app, engine) }
+        vm.open("mine", listOf("C", "G"))
+        vm.start()
+        engine.finishes.single()(PracticeSummary(60, 60, 60, 60, 60))
+        assertEquals(60L, vm.state.value.result?.changes)
+        vm.stop()
+        vm.open("mine", listOf("C", "G"))
+        assertNull(vm.state.value.result)
+    }
+
+    @Test
+    fun aSelectionInTheLoopIsDroppedWhenTheLoopIsReplaced() {
+        val state = mutableStateOf(ChordChangesUiState(chords = listOf("C", "G", "D"), bpm = 60))
+        compose.setContent {
+            FretwiseTheme {
+                ChordChangesScreen(
+                    state = state.value,
+                    playhead = { null },
+                    actions = ChordChangesActions(
+                        add = { c -> state.value = state.value.copy(chords = appendChord(state.value.chords, c)) },
+                        clear = { state.value = state.value.copy(chords = emptyList(), cleared = state.value.chords) },
+                    ),
+                    onBack = {},
+                )
+            }
+        }
+        compose.onAllNodesWithText("G").onFirst().performClick()
+        compose.onNodeWithContentDescription("Remove G").assertExists()
+        compose.onNodeWithText("Clear").performClick()
+        // Rebuilt to C, G: G is at the place selected before, but it's a new loop, so nothing is selected.
+        compose.onAllNodesWithText("C").onFirst().performScrollTo().performClick()
+        compose.onAllNodesWithText("G").onFirst().performScrollTo().performClick()
+        assertEquals(listOf("C", "G"), state.value.chords)
+        compose.onNodeWithContentDescription("Remove G").assertDoesNotExist()
+    }
+
+    @Test
     fun switchingSongsStopsTheDrill() {
         val vm = viewModel()
         vm.start()

@@ -263,12 +263,15 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
      */
     fun importSongFile(uri: Uri) {
         val app = getApplication<Application>()
-        val name = displayName(uri)
-        if (!SongPackage.isPackage(name) && !name.endsWith(".json", ignoreCase = true)) {
-            _messages.trySend(Message("That isn't a Fretwise song file (.fretwise)"))
-            return
+        viewModelScope.launch {
+            // A cloud provider may take a while to answer, so not on the main thread.
+            val name = withContext(Dispatchers.IO) { displayName(uri) }
+            if (!SongPackage.isPackage(name) && !name.endsWith(".json", ignoreCase = true)) {
+                _messages.send(Message("That isn't a Fretwise song file (.fretwise)"))
+                return@launch
+            }
+            sync(PickedFile(name) { app.contentResolver.openInputStream(uri) ?: throw IOException("Can't open $name") })
         }
-        sync(PickedFile(name) { app.contentResolver.openInputStream(uri) ?: throw IOException("Can't open $name") })
     }
 
     private fun displayName(uri: Uri): String = runCatching {
@@ -278,12 +281,16 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
     }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/').orEmpty()
 
     private fun sync(picked: PickedFile? = null) = runWhenLoaded {
-        if (isSyncing) return@runWhenLoaded
+        if (isSyncing && picked == null) return@runWhenLoaded
+        val running = syncJob
         syncJob = viewModelScope.launch {
+            // A file picked during a sync is imported right after it.
+            running?.join()
             val app = getApplication<Application>()
-            val (found, charts, toSave, videos) = ChartRepository.scanExternalCharts(app, videoLibrary.folderUri, _state.value.songs, listOfNotNull(picked))
-            found.rejected.firstOrNull { it.fileName == picked?.name }?.let {
-                _messages.send(Message("Couldn't import ${it.fileName}: ${it.reason}"))
+            val scan = ChartRepository.scanExternalCharts(app, videoLibrary.folderUri, _state.value.songs, listOfNotNull(picked))
+            val (found, charts, toSave, videos) = scan
+            if (picked != null && scan.pickedProblem != null) {
+                _messages.send(Message("Couldn't import ${picked.name}: ${scan.pickedProblem}"))
                 return@launch
             }
             if (charts.isEmpty()) {
@@ -292,13 +299,8 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
             }
             val chartsById = charts.associateBy { it.id }
             // Picking a song's file asks for it, even if the user deleted that song before.
-            val importedChart = picked?.let { p ->
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        p.open().use { if (SongPackage.isPackage(p.name)) SongPackage.readSong(it) else SongChart.decode(it.readBytes().decodeToString()) }
-                    }
-                }.getOrNull()
-            }
+            val importedChart = scan.pickedChart
+            val before = _state.value
             val now = System.currentTimeMillis()
             var added = 0
             var linked = 0
@@ -318,13 +320,24 @@ class RepertoireViewModel(application: Application) : AndroidViewModel(applicati
             }
             val unsaved = ChartRepository.saveImported(app, toSave, videos)
             val updated = (revised + found.updated.map { it.id }).size
+            val pickedUnsaved = importedChart?.let { chart -> unsaved.firstOrNull { it.chartId == chart.id } }
+            if (importedChart != null && pickedUnsaved?.reason == ChartRepository.CHART_NOT_SAVED && importedChart.id !in before.charts) {
+                // A folder sync would try again, but nothing will bring the picked file back: take out the song it added.
+                update { s ->
+                    s.copy(
+                        songs = s.songs.filterNot { it.chartId == importedChart.id && before.song(it.id) == null },
+                        charts = s.charts - importedChart.id,
+                    )
+                }
+            }
             _messages.send(
                 Message(
                     when {
                         picked == null -> syncSummary(charts.size, added, linked, updated, unsaved + found.rejected)
-                        unsaved.any { it.fileName == picked.name } -> "Couldn't import ${picked.name}: ${unsaved.first { it.fileName == picked.name }.reason}"
-                        importedChart != null -> "“${importedChart.title}” is in your practice list"
-                        else -> "Imported ${picked.name}"
+                        importedChart == null -> "Imported ${picked.name}"
+                        pickedUnsaved?.reason == ChartRepository.CHART_NOT_SAVED -> "Couldn't import ${picked.name}: it ${pickedUnsaved.reason}"
+                        pickedUnsaved != null -> "“${importedChart.title}” is in your practice list, but ${pickedUnsaved.reason}"
+                        else -> "“${importedChart.title}” is in your practice list"
                     },
                 ),
             )

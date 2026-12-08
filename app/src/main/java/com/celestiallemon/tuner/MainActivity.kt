@@ -24,6 +24,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -121,6 +122,17 @@ class MainActivity : ComponentActivity() {
                     practiceRoute = PracticeRoute.ChordChanges(song?.id)
                 }
 
+                // A song whose chord changes the play-along asked for. It's kept, as the app may have been stopped behind
+                // the play-along, and opened once the songs are loaded.
+                var chordsFor by rememberSaveable { mutableStateOf<String?>(null) }
+                LaunchedEffect(chordsFor, repertoireState.loaded) {
+                    val id = chordsFor ?: return@LaunchedEffect
+                    if (!repertoireState.loaded) return@LaunchedEffect
+                    chordsFor = null
+                    tab = Tab.Practice
+                    openChordChanges(repertoireState.song(id))
+                }
+
                 val playAlongLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.StartActivityForResult(),
                 ) { result ->
@@ -140,10 +152,7 @@ class MainActivity : ComponentActivity() {
                             repertoire.clearVideoUri(songId)
                         }
                         repertoire.refreshVideoFolder()
-                        if (data.getBooleanExtra(PlayAlongActivity.RESULT_OPEN_CHORDS, false)) {
-                            tab = Tab.Practice
-                            openChordChanges(repertoireState.song(songId))
-                        }
+                        if (data.getBooleanExtra(PlayAlongActivity.RESULT_OPEN_CHORDS, false)) chordsFor = songId
                     }
                 }
 
@@ -240,7 +249,7 @@ class MainActivity : ComponentActivity() {
                                         openPlayAlong = ::launchPlayAlong,
                                         setVideoFolder = repertoire::setVideoFolder,
                                         importSongFile = repertoire::importSongFile,
-                                        exportSongFile = { song, uri -> repertoire.exportSongFile(song.id, uri) },
+                                        exportSongFile = { id, uri -> repertoire.exportSongFile(id, uri) },
                                         importBundled = repertoire::importBundledCharts,
                                     ),
                                 )

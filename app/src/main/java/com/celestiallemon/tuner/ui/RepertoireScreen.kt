@@ -134,7 +134,8 @@ class RepertoireActions(
     /** Imports a song file (or chart) the user picked. */
     val importSongFile: (android.net.Uri) -> Unit = {},
     /** Writes a song's song file to where the user chose. */
-    val exportSongFile: (Song, android.net.Uri) -> Unit = { _, _ -> },
+    /** Takes the song's id, not the song: after the app was stopped behind the picker, its songs aren't loaded yet. */
+    val exportSongFile: (String, android.net.Uri) -> Unit = { _, _ -> },
     val importBundled: () -> Unit = {},
 )
 
@@ -193,9 +194,9 @@ fun RepertoireScreen(
         uri?.let(actions.importSongFile)
     }
     val exportSongLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(SongPackage.MIME_TYPE)) { uri ->
-        val song = state.song(exportingId)
+        val id = exportingId
         exportingId = null
-        if (uri != null && song != null) actions.exportSongFile(song, uri)
+        if (uri != null && id != null) actions.exportSongFile(id, uri)
     }
 
     val list = rememberLazyListState()
@@ -353,9 +354,11 @@ fun RepertoireScreen(
                 detailId = null
                 actions.openPlayAlong(song)
             },
-            onExport = {
-                exportingId = song.id
-                exportSongLauncher.launch(SongPackage.fileName(song.title))
+            onExport = if (state.chartFor(song) == null) null else {
+                {
+                    exportingId = song.id
+                    exportSongLauncher.launch(SongPackage.fileName(song.title))
+                }
             },
         )
     }

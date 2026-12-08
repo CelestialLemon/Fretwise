@@ -120,8 +120,15 @@ class SongPackageTest {
         assertEquals(emptyList<RejectedChart>(), scan.result.rejected)
         assertEquals(emptyList<SongChart>(), scan.result.added + scan.result.updated + ChartRepository.loadImported(app))
         assertArrayEquals(video, File(videosDir, mine.outputFilename).readBytes())
-        // Once it's there, it isn't copied again.
-        assertEquals(emptyList<Any>(), scan(listOf(PickedFile("Mine.fretwise") { ByteArrayInputStream(bytes) })).videos)
+        // Once it's there, a sync of the same file in a folder doesn't copy it again; picking the file does, as its
+        // video may have been made again.
+        File(videosDir, "Mine.fretwise").writeBytes(bytes)
+        try {
+            assertEquals(emptyList<Any>(), scan().videos)
+        } finally {
+            File(videosDir, "Mine.fretwise").delete()
+        }
+        assertEquals(1, scan(listOf(PickedFile("Mine.fretwise") { ByteArrayInputStream(bytes) })).videos.size)
     }
 
     @Test
@@ -215,6 +222,108 @@ class SongPackageTest {
         assertEquals(120.0, json.getValue("bpm").jsonPrimitive.double, 0.0)
         assertEquals("4/4", json.getValue("timeSig").jsonPrimitive.content)
         assertEquals(plain, SongPackage.readSong(ByteArrayInputStream(pack(plain, video = null))))
+    }
+
+    @Test
+    fun aSongFileHasEveryFieldTheToolsRequire() {
+        // Every field at its default: none may be left out (validateChart in tools/playalong/lib.mjs needs them).
+        val plain = SongChart(id = "plain", title = "Plain", durationSec = 10.0, outputFilename = "Plain.mp4", events = listOf(ChordEvent("G", 0.0, 4.0)))
+        val json = ZipInputStream(ByteArrayInputStream(pack(plain, video = null))).use { zip ->
+            generateSequence { zip.nextEntry }.first { it.name == "song.json" }
+            SongChart.json.parseToJsonElement(zip.readBytes().decodeToString()).jsonObject
+        }
+        for (key in listOf("artist", "keyLabel", "capoLabel", "bpm", "bar1StartSec", "timeSig", "durationSec", "outputFilename", "events")) {
+            assertTrue("$key is written", key in json)
+        }
+        assertFalse("no nulls", json.toString().contains("null"))
+        assertEquals(plain, SongPackage.readSong(ByteArrayInputStream(pack(plain, video = null))))
+    }
+
+    @Test
+    fun aFileWithABrokenEntryNameIsRejectedNotACrash() {
+        val bytes = ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { zip ->
+                zip.putNextEntry(ZipEntry("song.json"))
+                zip.write("""{"fretwise":1,"id":"campfire","title":"Campfire","durationSec":20,"outputFilename":"Campfire.mp4","events":[{"c":"G","b":0,"n":4}]}""".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("zzzz"))
+                zip.write(ByteArray(10))
+                zip.closeEntry()
+            }
+        }.toByteArray()
+        // The second entry's name isn't valid UTF-8.
+        val zzzz = "zzzz".toByteArray()
+        var at = 0
+        while (true) {
+            at = (at until bytes.size - 3).firstOrNull { i -> (0..3).all { bytes[i + it] == zzzz[it] } } ?: break
+            for (k in 0..3) bytes[at + k] = 0xFF.toByte()
+        }
+        val scan = scan(listOf(PickedFile("campfire.fretwise") { ByteArrayInputStream(bytes) }))
+        assertEquals("campfire", scan.pickedChart?.id)
+        // Looking for its video reads past the broken name: the file is turned down, and the song is still saved.
+        val unsaved = runBlocking { ChartRepository.saveImported(app, scan.toSave, scan.videos) }
+        assertEquals(listOf(RejectedChart("campfire.fretwise", "it isn't a Fretwise song file", "campfire")), unsaved)
+        assertEquals("campfire", ChartRepository.loadByIdWithSource(app, "campfire")?.chart?.id)
+    }
+
+    @Test
+    fun aVideoThatWontUnpackStillLeavesTheSongWorking() {
+        SongPackage.maxVideoBytes = 1000
+        try {
+            val scan = scan(listOf(PickedFile("campfire.fretwise") { ByteArrayInputStream(pack(chart)) }))
+            val unsaved = runBlocking { ChartRepository.saveImported(app, scan.toSave, scan.videos) }
+            assertEquals(listOf(RejectedChart("campfire.fretwise", "its video is too large", "campfire")), unsaved)
+            assertEquals(chart, ChartRepository.loadByIdWithSource(app, "campfire")?.chart)
+            assertFalse(File(videosDir, "Campfire.mp4").exists())
+        } finally {
+            SongPackage.maxVideoBytes = 4L * 1024 * 1024 * 1024
+        }
+    }
+
+    @Test
+    fun anEmptyVideoNeverReplacesOne() {
+        sync(listOf(PickedFile("campfire.fretwise") { ByteArrayInputStream(pack(chart)) }))
+        sync(listOf(PickedFile("campfire.fretwise") { ByteArrayInputStream(pack(chart, video = ByteArray(0))) }))
+        assertArrayEquals(video, File(videosDir, "Campfire.mp4").readBytes())
+    }
+
+    @Test
+    fun pickingASongFileAgainBringsItsNewVideo() {
+        sync(listOf(PickedFile("campfire.fretwise") { ByteArrayInputStream(pack(chart)) }))
+        val remade = ByteArray(1000) { 7 }
+        val scan = sync(listOf(PickedFile("campfire.fretwise") { ByteArrayInputStream(pack(chart, remade)) }))
+        assertEquals(chart, scan.pickedChart)
+        assertArrayEquals(remade, File(videosDir, "Campfire.mp4").readBytes())
+    }
+
+    @Test
+    fun aPickedFileIsJudgedOnItsOwnNotByAFolderFileOfTheSameName() {
+        File(videosDir, "campfire.fretwise").writeText("not a zip")
+        try {
+            val scan = scan(listOf(PickedFile("campfire.fretwise") { ByteArrayInputStream(pack(chart)) }))
+            assertNull(scan.pickedProblem)
+            assertEquals(chart, scan.pickedChart)
+        } finally {
+            File(videosDir, "campfire.fretwise").delete()
+        }
+        val backup = """{"version":1,"songs":[]}"""
+        val scan = scan(listOf(PickedFile("fretwise-backup.json") { ByteArrayInputStream(backup.toByteArray()) }))
+        assertEquals("it's a backup of your songs: use Import backup instead", scan.pickedProblem)
+    }
+
+    @Test
+    fun onlyAFinishedSongInAKnownFormatIsRead() {
+        fun file(song: String) = ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { zip -> zip.putNextEntry(ZipEntry("song.json")); zip.write(song.toByteArray()); zip.closeEntry() }
+        }.toByteArray()
+        val body = """"id":"campfire","title":"Campfire","durationSec":20,"outputFilename":"Campfire.mp4","events":[{"c":"G","b":0,"n":4}]"""
+        for (format in listOf("0", "-1", "\"1\"")) {
+            val e = runCatching { SongPackage.readSong(ByteArrayInputStream(file("{\"fretwise\":$format,$body}"))) }.exceptionOrNull()
+            assertEquals(format, "it isn't a Fretwise song file", e?.message)
+        }
+        val draft = runCatching { SongPackage.readSong(ByteArrayInputStream(file("{\"fretwise\":1,\"_draft\":{},$body}"))) }.exceptionOrNull()
+        assertEquals("it's still a draft", draft?.message)
+        assertEquals("invalid video filename", ChartRepository.validateChart(chart.copy(outputFilename = "Live: take 2?.mp4")))
     }
 
     @Test

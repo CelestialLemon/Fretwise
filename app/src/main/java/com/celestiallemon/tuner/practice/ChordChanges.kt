@@ -221,11 +221,14 @@ class ChordChangesViewModel @JvmOverloads constructor(
         palette: List<String> = emptyList(),
         defaultLoop: List<String> = listOf("C", "G"),
     ): ChordChangesUiState {
-        // An empty saved loop is a loop that was cleared, and stays empty; only a missing one gets the default.
-        val saved = prefs.getString(chordsKey(songId), null)
-            ?.split('|')
-            ?.filter { usable(it, songId, palette) }
-            ?.take(MaxChordChanges)
+        // An empty saved loop is a loop that was cleared, and stays empty; a missing one gets the default, and so does
+        // one whose chords the song no longer has (its chart changed).
+        val raw = prefs.getString(chordsKey(songId), null)
+        val saved = if (raw == null || raw.isEmpty()) {
+            raw?.let { emptyList() }
+        } else {
+            raw.split('|').filter { usable(it, songId, palette) }.take(MaxChordChanges).ifEmpty { null }
+        }
         // A song's first tempo is the free one, which is the closest thing to how fast you change chords now.
         val bpm = prefs.getInt(bpmKey(songId), prefs.getInt(bpmKey(null), DefaultChordBpm))
         return ChordChangesUiState(
@@ -254,7 +257,11 @@ class ChordChangesViewModel @JvmOverloads constructor(
     fun open(songId: String?, songChords: List<String> = emptyList(), defaultLoop: List<String> = emptyList()) {
         val palette = if (songId == null) emptyList() else songChords.ifEmpty { ChordLibrary.allNames }
         val current = _state.value
-        if (current.songId == songId && current.palette == palette) return
+        if (current.songId == songId && current.palette == palette) {
+            // Coming back to a finished drill starts at the setup, not its old summary.
+            if (!current.running) dismissResult()
+            return
+        }
         stop()
         val fallback = defaultLoop.ifEmpty { if (songChords.isEmpty()) listOf("C", "G") else songChords.take(2) }
         _state.value = loadSettings(songId, palette, fallback).copy(session = current.session)

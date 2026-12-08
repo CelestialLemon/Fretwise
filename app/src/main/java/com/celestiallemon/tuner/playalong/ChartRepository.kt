@@ -22,7 +22,7 @@ import java.io.IOException
 import java.io.InputStream
 
 /** A chart file that was found but not imported, and why. */
-data class RejectedChart(val fileName: String, val reason: String)
+data class RejectedChart(val fileName: String, val reason: String, val chartId: String? = null)
 
 /** What a sync changes. Charts that were already up to date appear in no list. */
 data class ChartImportResult(
@@ -39,6 +39,10 @@ data class ChartScan(
     val toSave: List<LoadedChart>,
     /** Videos inside song files, to unpack into the app's videos folder along with their charts. */
     val videos: List<PackagedVideo> = emptyList(),
+    /** The song in the file the user picked, if they picked one and it could be read. */
+    val pickedChart: SongChart? = null,
+    /** Why the file the user picked can't be imported; null if it can, or none was picked. */
+    val pickedProblem: String? = null,
 )
 
 /**
@@ -72,6 +76,10 @@ object ChartRepository {
     /** Added to a stored chart, so that a chart and where it came from are always saved together. */
     private const val SOURCE_KEY = "importedFrom"
     private val idPattern = Regex("^[a-z0-9_]+$")
+
+    /** The reason [saveImported] gives for a chart it couldn't store, as opposed to a video it couldn't unpack. */
+    const val CHART_NOT_SAVED = "couldn't be saved"
+    private val plainMp4 = Regex("""[^/\\:*?"<>|\x00-\x1f]+\.mp4""")
     private val timeSignatures = setOf("2/4", "3/4", "4/4", "6/8")
     /**
      * "TODO", "[TODO]", "TODO: ...", "TODO (...)", "TODO - ..." and "Capo TODO", but not "TODO DE TI" or
@@ -145,8 +153,8 @@ object ChartRepository {
         return loop.chords.size in 2..MaxChordChanges && loop.chords.distinct().size >= 2 && loop.chords.all { it in inSong }
     }
 
-    private fun isPlainMp4Name(name: String): Boolean =
-        name.endsWith(".mp4") && name.removeSuffix(".mp4").isNotBlank() && '/' !in name && '\\' !in name && ".." !in name
+    /** The same rule as `validateChart` in `tools/playalong/lib.mjs`: no folders, and nothing shared storage refuses. */
+    private fun isPlainMp4Name(name: String): Boolean = plainMp4.matches(name) && ".." !in name && name.first() !in "-. "
 
     /**
      * Reads the valid chart `.json` and song (`.fretwise`) files in the app's external `videos/` folder and the user's
@@ -172,19 +180,27 @@ object ChartRepository {
             val videos = mutableListOf<PackagedVideo>()
             val seen = mutableSetOf<String>()
             val appVideos = context.getExternalFilesDir("videos")
-            val pickedFiles = picked.map { ExternalFile(it.name, Long.MAX_VALUE, ChartSource.AppVideos, it.open) }
+            val pickedFiles = picked.map { ExternalFile(it.name, Long.MAX_VALUE, ChartSource.AppVideos, it.open, picked = true) }
+            var pickedChart: SongChart? = null
+            var pickedProblem: String? = null
+            fun reject(file: ExternalFile, reason: String) {
+                rejected += RejectedChart(file.name, reason)
+                if (file.picked) pickedProblem = reason
+            }
 
             // The first copy of a song wins. Some providers don't know when a file was modified; those sort last.
             val newestFirst = compareByDescending<ExternalFile> { it.modified }.thenBy { it.source }.thenBy { it.name }
             for (file in (pickedFiles + externalChartFiles(context, videoFolderUri)).sortedWith(newestFirst)) {
                 try {
-                    val chart = parse(file) ?: continue
+                    val chart = parse(file) ?: if (file.picked) throw NotAChart("it's a backup of your songs: use Import backup instead") else continue
+                    if (file.picked) pickedChart = chart
                     val previous = known[chart.id]
                     val packaged = SongPackage.isPackage(file.name)
                     fun videoMissing(name: String) = appVideos?.let { File(it, name) }?.takeIf { it.isFile && it.length() > 0 } == null
                     // A built-in song's file (saved on another phone) brings only its video: the app has the chart.
+                    // A picked file's video always replaces the one there: it may have been made again since.
                     if (packaged && previous != null && chart.id in bundledIds && sameSong(previous.title, previous.artist, chart)) {
-                        if (seen.add(chart.id) && videoMissing(previous.outputFilename)) {
+                        if (seen.add(chart.id) && (file.picked || videoMissing(previous.outputFilename))) {
                             videos += PackagedVideo(chart.id, previous.outputFilename, file.name, file.open)
                         }
                         continue
@@ -203,13 +219,13 @@ object ChartRepository {
                         else -> null
                     }
                     if (problem != null) {
-                        rejected += RejectedChart(file.name, problem)
+                        reject(file, problem)
                         continue
                     }
                     if (!seen.add(chart.id)) continue
                     val loaded = LoadedChart(chart, if (packaged) ChartSource.AppVideos else file.source)
                     // A song file's video is unpacked again only if its chart changed or the video has gone.
-                    if (packaged && (chart != previous || videoMissing(chart.outputFilename))) {
+                    if (packaged && (file.picked || chart != previous || videoMissing(chart.outputFilename))) {
                         videos += PackagedVideo(chart.id, chart.outputFilename, file.name, file.open)
                     }
                     if (chart == previous) {
@@ -221,53 +237,61 @@ object ChartRepository {
                     known[chart.id] = chart
                     if (previous == null) added += chart else updated += chart
                 } catch (e: NotAChart) {
-                    rejected += RejectedChart(file.name, e.reason)
+                    reject(file, e.reason)
                 } catch (e: SongPackage.Unreadable) {
-                    rejected += RejectedChart(file.name, e.message.orEmpty())
+                    reject(file, e.message.orEmpty())
                 } catch (e: IOException) {
-                    rejected += RejectedChart(file.name, "couldn't be read")
+                    reject(file, "couldn't be read")
                 } catch (e: SecurityException) {
-                    rejected += RejectedChart(file.name, "no permission to read it")
+                    reject(file, "no permission to read it")
                 } catch (e: IllegalArgumentException) { // Includes every JSON parsing error.
-                    rejected += RejectedChart(file.name, "not a valid chart file")
+                    reject(file, "not a valid chart file")
                 }
             }
             val (bundled, imported) = known.values.partition { it.id in bundledIds }
-            ChartScan(ChartImportResult(added, updated, rejected), bundled + imported.sortedBy { it.outputFilename }, toSave, videos)
+            ChartScan(
+                ChartImportResult(added, updated, rejected),
+                bundled + imported.sortedBy { it.outputFilename },
+                toSave,
+                videos,
+                pickedChart.takeIf { pickedProblem == null },
+                pickedProblem,
+            )
         }
 
     /**
      * Copies [charts] into internal storage, each after unpacking its video from [videos], if it has one there. Returns
-     * the ones that couldn't be saved; the next sync tries them again.
+     * the charts that couldn't be saved and the videos that couldn't be unpacked; the next sync tries them again. A
+     * video that won't unpack doesn't stop its chart: the song works without one, and its play-along says so.
      */
     suspend fun saveImported(context: Context, charts: List<LoadedChart>, videos: List<PackagedVideo> = emptyList()): List<RejectedChart> =
         withContext(Dispatchers.IO) {
             saveLock.withLock {
                 // Videos for built-in songs, which have no chart to save.
-                val videoOnly = videos.filter { v -> charts.none { it.chart.id == v.chartId } }.mapNotNull { video ->
-                    try {
-                        unpackVideo(context, video)
-                        null
-                    } catch (e: IOException) {
-                        RejectedChart(video.fileName, "its video couldn't be unpacked")
-                    } catch (e: SecurityException) {
-                        RejectedChart(video.fileName, "no permission to read it")
-                    }
-                }
+                val videoOnly = videos.filter { v -> charts.none { it.chart.id == v.chartId } }.mapNotNull { unpackOrReject(context, it) }
                 videoOnly + charts.mapNotNull { loaded ->
                     val video = videos.firstOrNull { it.chartId == loaded.chart.id }
+                    val videoProblem = video?.let { unpackOrReject(context, it) }
                     try {
-                        if (video != null) unpackVideo(context, video)
                         save(context, loaded)
-                        null
+                        videoProblem
                     } catch (e: IOException) {
-                        RejectedChart(video?.fileName ?: "${loaded.chart.id}.json", if (video != null) "its video couldn't be unpacked" else "couldn't be saved")
-                    } catch (e: SecurityException) {
-                        RejectedChart(video?.fileName ?: "${loaded.chart.id}.json", "no permission to read it")
+                        RejectedChart(video?.fileName ?: "${loaded.chart.id}.json", CHART_NOT_SAVED, loaded.chart.id)
                     }
                 }
             }
         }
+
+    private fun unpackOrReject(context: Context, video: PackagedVideo): RejectedChart? = try {
+        unpackVideo(context, video)
+        null
+    } catch (e: SongPackage.Unreadable) {
+        RejectedChart(video.fileName, e.message.orEmpty(), video.chartId)
+    } catch (e: IOException) {
+        RejectedChart(video.fileName, "its video couldn't be unpacked", video.chartId)
+    } catch (e: SecurityException) {
+        RejectedChart(video.fileName, "no permission to read it", video.chartId)
+    }
 
     /**
      * Unpacks [video] into the app's videos folder, through a temp file, so a video there is always whole. A song file
@@ -290,7 +314,14 @@ object ChartRepository {
     private class NotAChart(val reason: String) : Exception(reason)
 
     /** [modified] is 0 if unknown. */
-    private class ExternalFile(val name: String, val modified: Long, val source: ChartSource, val open: () -> InputStream)
+    private class ExternalFile(
+        val name: String,
+        val modified: Long,
+        val source: ChartSource,
+        val open: () -> InputStream,
+        /** The file the user picked to import, rather than one found in a folder. */
+        val picked: Boolean = false,
+    )
 
     private fun externalChartFiles(context: Context, videoFolderUri: Uri?): List<ExternalFile> {
         val pushed = context.getExternalFilesDir("videos")?.listFiles().orEmpty()
@@ -302,9 +333,9 @@ object ChartRepository {
                 DocumentFile.fromTreeUri(context, uri)?.listFiles().orEmpty()
                     .filter { isChartOrSongFile(it.name.orEmpty()) && it.isFile }
                     .map { doc ->
-                        ExternalFile(doc.name.orEmpty(), doc.lastModified(), ChartSource.PickedFolder) {
+                        ExternalFile(doc.name.orEmpty(), doc.lastModified(), ChartSource.PickedFolder, open = {
                             context.contentResolver.openInputStream(doc.uri) ?: throw IOException("Can't open ${doc.name}")
-                        }
+                        })
                     }
             }.getOrDefault(emptyList())
         }.orEmpty()
