@@ -114,6 +114,7 @@ fun SongDetailSheet(
     onMetronome: () -> Unit,
     onChordChanges: () -> Unit = {},
     onPlayAlong: () -> Unit = {},
+    onFocus: () -> Unit = {},
     /** Saves the song as a song file, to share or keep; null for a song whose chart isn't on this phone. */
     onExport: (() -> Unit)? = null,
 ) {
@@ -222,6 +223,12 @@ fun SongDetailSheet(
             }
 
             Spacer(Modifier.height(28.dp))
+            OutlinedButton(onClick = { dismiss(onFocus) }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
+                Text("Use in practice routine")
+                Spacer(Modifier.width(6.dp))
+                Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.size(18.dp))
+            }
+            Spacer(Modifier.height(20.dp))
             Overline("Level", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             LevelTrack(song.level)

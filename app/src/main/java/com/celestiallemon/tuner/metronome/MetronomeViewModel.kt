@@ -31,6 +31,7 @@ data class MetronomeUiState(
     val playing: Boolean = false,
     /** Title of the song whose tempo was loaded, until the tempo is changed by hand. */
     val songTitle: String? = null,
+    val songId: String? = null,
 )
 
 /** Italian tempo marking for a BPM, shown under the number. */
@@ -106,9 +107,9 @@ class MetronomeViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /** Loads a song's tempo (and optional time signature) without starting playback. */
-    fun loadSong(title: String, bpm: Int, signature: TimeSignature? = null) {
+    fun loadSong(title: String, bpm: Int, signature: TimeSignature? = null, songId: String? = null) {
         if (signature != null) setSignature(signature)
-        applyBpm(bpm, songTitle = title)
+        applyBpm(bpm, songTitle = title, songId = songId)
     }
 
     fun setSignature(signature: TimeSignature) {
@@ -117,10 +118,10 @@ class MetronomeViewModel(application: Application) : AndroidViewModel(applicatio
         prefs.edit { putString("signature", signature.name) }
     }
 
-    private fun applyBpm(bpm: Int, songTitle: String?) {
+    private fun applyBpm(bpm: Int, songTitle: String?, songId: String? = null) {
         val value = bpm.coerceIn(MinBpm, MaxBpm)
         engine.bpm = value
-        _state.update { it.copy(bpm = value, songTitle = songTitle) }
+        _state.update { it.copy(bpm = value, songTitle = songTitle, songId = songId) }
         prefs.edit { putInt("bpm", value) }
     }
 

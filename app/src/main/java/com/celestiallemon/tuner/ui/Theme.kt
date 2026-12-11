@@ -23,39 +23,31 @@ import androidx.compose.ui.unit.sp
 import com.celestiallemon.tuner.R
 import com.celestiallemon.tuner.repertoire.Level
 
-/*
- * Fretwise design system.
- *
- * A dark, warm "practice room at night" theme built on Material 3. Colours come from the instrument
- * (rosewood, walnut, bone, brass, nickel). The repertoire levels run from hot to cool: a song you just
- * picked up glows like an ember, and by the time it reaches Memory it has cooled to a calm lake blue.
- */
-
-/** Raw colour tokens. Prefer the Material roles (MaterialTheme.colorScheme) or the semantic helpers below. */
+/** Charcoal amp cabinet, orange lacquer, cream binding and cool enamel accents. */
 object Palette {
-    val Background = Color(0xFF16110F)
-    val Surface = Color(0xFF221A16)
-    val SurfaceHigh = Color(0xFF30251F)
-    val SurfaceHighest = Color(0xFF3B2E27)
-    val Outline = Color(0xFF4A3B33)
-    val Bone = Color(0xFFF3E7D3)
-    val Muted = Color(0xFFA8978A)
-    val Faint = Color(0xFF6E5F55)
-    val Brass = Color(0xFFE0B465)
-    val BrassDeep = Color(0xFF5A4520)
-    val InTune = Color(0xFF7FD6A3)
-    val Off = Color(0xFFF08A5D)
-    val Danger = Color(0xFFF2856F)
+    val Background = Color(0xFF121316)
+    val Surface = Color(0xFF202126)
+    val SurfaceHigh = Color(0xFF2C2D34)
+    val SurfaceHighest = Color(0xFF393A43)
+    val Outline = Color(0xFF555660)
+    val Bone = Color(0xFFFFF7E9)
+    val Muted = Color(0xFFBBB9C1)
+    val Faint = Color(0xFF96959F)
+    val Brass = Color(0xFFFF995F)
+    val BrassDeep = Color(0xFF653116)
+    val InTune = Color(0xFF7FDFBB)
+    val Off = Color(0xFFFF805E)
+    val Danger = Color(0xFFFF877E)
 
     // Level ramp, hot to cool.
-    val Ember = Color(0xFFF08A5D)
-    val Amber = Color(0xFFE8B25C)
-    val Sage = Color(0xFFA8CC7E)
-    val Lake = Color(0xFF86B9DE)
+    val Ember = Color(0xFFFF805E)
+    val Amber = Color(0xFFFFCC6B)
+    val Sage = Color(0xFF7FDFBB)
+    val Lake = Color(0xFFB7ABFF)
 
-    val WoodLight = Color(0xFF6A4330)
-    val WoodDark = Color(0xFF3B2519)
-    val Fretboard = Color(0xFF1F1511)
+    val WoodLight = Color(0xFF9F5033)
+    val WoodDark = Color(0xFF4B2220)
+    val Fretboard = Color(0xFF201B1C)
     val Nut = Color(0xFFEDE3CF)
     val Nickel = Color(0xFFCDD0D6)
     val WoundString = Color(0xFFC9A16A)
@@ -87,11 +79,11 @@ val FretwiseTypography = Typography(
     displayLarge = TextStyle(fontFamily = Display, fontWeight = FontWeight.Light, fontSize = 84.sp, lineHeight = 84.sp, letterSpacing = (-3).sp),
     displayMedium = TextStyle(fontFamily = Display, fontWeight = FontWeight.Normal, fontSize = 52.sp, lineHeight = 56.sp, letterSpacing = (-1).sp),
     displaySmall = TextStyle(fontFamily = Display, fontWeight = FontWeight.Normal, fontSize = 40.sp, lineHeight = 44.sp),
-    headlineLarge = TextStyle(fontFamily = Display, fontWeight = FontWeight.Medium, fontSize = 32.sp, lineHeight = 38.sp, letterSpacing = (-0.5).sp),
-    headlineMedium = TextStyle(fontFamily = Display, fontWeight = FontWeight.Medium, fontSize = 26.sp, lineHeight = 32.sp),
-    headlineSmall = TextStyle(fontFamily = Display, fontWeight = FontWeight.Medium, fontSize = 22.sp, lineHeight = 28.sp),
+    headlineLarge = TextStyle(fontFamily = Display, fontWeight = FontWeight.Bold, fontSize = 32.sp, lineHeight = 38.sp, letterSpacing = (-0.5).sp),
+    headlineMedium = TextStyle(fontFamily = Display, fontWeight = FontWeight.SemiBold, fontSize = 26.sp, lineHeight = 32.sp),
+    headlineSmall = TextStyle(fontFamily = Display, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp),
     titleLarge = TextStyle(fontFamily = Display, fontWeight = FontWeight.Medium, fontSize = 20.sp, lineHeight = 26.sp),
-    titleMedium = TextStyle(fontWeight = FontWeight.Medium, fontSize = 16.sp, lineHeight = 22.sp, letterSpacing = 0.1.sp),
+    titleMedium = TextStyle(fontFamily = Display, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp, letterSpacing = 0.1.sp),
     titleSmall = TextStyle(fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.1.sp),
     bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, letterSpacing = 0.2.sp),
     bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.2.sp),
@@ -140,7 +132,7 @@ fun FretwiseTheme(content: @Composable () -> Unit) {
             primary = Palette.Brass,
             onPrimary = Palette.Background,
             primaryContainer = Palette.BrassDeep,
-            onPrimaryContainer = Color(0xFFFFE2B0),
+            onPrimaryContainer = Color(0xFFFFDEC9),
             secondary = Palette.Bone,
             onSecondary = Palette.Background,
             secondaryContainer = Palette.SurfaceHighest,
@@ -162,7 +154,7 @@ fun FretwiseTheme(content: @Composable () -> Unit) {
             inverseOnSurface = Palette.Background,
             inversePrimary = Palette.BrassDeep,
             outline = Palette.Outline,
-            outlineVariant = Color(0xFF3A2E28),
+            outlineVariant = Color(0xFF383940),
             error = Palette.Danger,
             onError = Palette.Background,
             scrim = Color(0xFF000000),

@@ -22,6 +22,14 @@ import com.celestiallemon.tuner.repertoire.RepertoireUiState
 import com.celestiallemon.tuner.repertoire.Song
 import com.celestiallemon.tuner.repertoire.planDay
 import com.celestiallemon.tuner.ui.AppShell
+import com.celestiallemon.tuner.ui.PracticeHome
+import com.celestiallemon.tuner.ui.StatsScreen
+import com.celestiallemon.tuner.ui.PlayScreen
+import com.celestiallemon.tuner.ui.TakeTimer
+import com.celestiallemon.tuner.practice.ActivityType
+import com.celestiallemon.tuner.practice.PracticeKey
+import com.celestiallemon.tuner.practice.PracticeFocus
+import com.celestiallemon.tuner.practice.newStrumGrid
 import com.celestiallemon.tuner.ui.SongChordInfo
 import com.celestiallemon.tuner.ui.ChordChangesActions
 import com.celestiallemon.tuner.ui.ChordChangesScreen
@@ -148,6 +156,38 @@ class ScreenshotTest {
     private fun sample(id: String, title: String, artist: String, level: Level, bpm: Int?, vararg practiced: String) =
         Song(id, title, artist, bpm, level = level, levelSince = id.hashCode().toLong(), addedAt = 0, practiced = practiced.toList())
 
+    private val song = sample("1", "Mine", "Taylor Swift", Level.L1, 121)
+        .copy(chartId = "mine", capoLabel = "No capo", keyLabel = "Key of G", chords = listOf("C", "G", "D", "Em"))
+    private val library = listOf(song, sample("2", "Love Story", "Taylor Swift", Level.L2, 119))
+    private val state = RepertoireUiState(loaded = true, today = today, songs = library, plan = planDay(today, library, null))
+    private val history = buildMap {
+        for ((i, minutes) in listOf(18, 31, 27, 42, 0, 16, 22).withIndex()) {
+            if (minutes == 0) continue
+            val day = today.minusDays(i.toLong())
+            val id = if (i % 2 == 1) "2" else "1"
+            put(PracticeKey(day, PracticeFocus(ActivityType.Tuning)), 41000L)
+            put(PracticeKey(day, PracticeFocus(ActivityType.Chords, id)), minutes * 16000L)
+            put(PracticeKey(day, PracticeFocus(ActivityType.Strumming, id)), minutes * 10000L)
+            put(PracticeKey(day, PracticeFocus(ActivityType.Song, id)), minutes * 34000L)
+        }
+    }
+
+    @Test
+    fun routine() = shell("16-practice", Tab.Practice) {
+        PracticeHome(state, song, history, "Guitar · Standard", newStrumGrid(), {}, {}, {}, {}, {}, {}, {}, {}, {})
+    }
+
+    @Test
+    fun stats() = shell("17-stats", Tab.Stats) { StatsScreen(history, state) }
+
+    @Test
+    fun play() = shell("18-play", Tab.Practice) {
+        PlayScreen(song, chart = SongChart("mine", "Mine", events = listOf(
+            ChordEvent("C", 0.0, 4.0, "Verse"), ChordEvent("G", 4.0, 4.0),
+            ChordEvent("D", 8.0, 4.0), ChordEvent("Em", 12.0, 4.0),
+        )), timer = TakeTimer(), done = false, onToggleDone = {}, onVideo = {}, onBack = {})
+    }
+
     @Test
     fun repertoire() {
         val songs = listOf(
@@ -161,13 +201,13 @@ class ScreenshotTest {
             sample("8", "Horse with No Name", "America", Level.Memory, 123, "2026-11-01"),
         )
         val state = RepertoireUiState(loaded = true, songs = songs, today = today, plan = planDay(today, songs, null))
-        shell("10-repertoire", Tab.Practice, left = state.todaySongs.size - state.doneToday) {
+        shell("10-repertoire", Tab.Songs, left = state.todaySongs.size - state.doneToday) {
             RepertoireScreen(state, RepertoireActions())
         }
     }
 
     @Test
-    fun repertoireEmpty() = shell("11-repertoire-empty", Tab.Practice, left = 0) {
+    fun repertoireEmpty() = shell("11-repertoire-empty", Tab.Songs, left = 0) {
         RepertoireScreen(RepertoireUiState(loaded = true, today = today), RepertoireActions())
     }
 

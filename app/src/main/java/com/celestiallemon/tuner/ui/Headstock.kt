@@ -277,7 +277,20 @@ private fun DrawScope.drawBody(geo: HeadstockGeometry, d: Float) {
             drawPath(p, grain, style = Stroke(width = (0.8f + (k % 3) * 0.5f) * d))
         }
     }
-    drawPath(path, Color.White.copy(alpha = 0.07f), style = Stroke(width = 1.5f * d))
+    // Cream binding and a diamond inlay between the machine heads.
+    drawPath(path, Palette.Bone.copy(alpha = 0.65f), style = Stroke(width = 2f * d))
+    val x = geo.cx * d
+    val y = geo.nutY * d * .28f
+    val length = min(geo.headW * .09f, geo.nutY * .09f) * d
+    val inlay = Path().apply {
+        moveTo(x, y - length)
+        lineTo(x + length * .45f, y)
+        lineTo(x, y + length)
+        lineTo(x - length * .45f, y)
+        close()
+    }
+    drawPath(inlay, Palette.Nut)
+    drawLine(Palette.WoodDark, Offset(x, y - length), Offset(x, y + length), d)
 }
 
 private fun DrawScope.drawNut(geo: HeadstockGeometry, d: Float) {

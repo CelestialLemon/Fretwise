@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -43,12 +45,14 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 
 enum class Tab(val label: String, val icon: ImageVector) {
-    Tuner("Tuner", Icons.Rounded.GraphicEq),
     Practice("Practice", Icons.AutoMirrored.Rounded.QueueMusic),
+    Tuner("Tuner", Icons.Rounded.GraphicEq),
+    Songs("Songs", Icons.Rounded.LibraryMusic),
+    Stats("Stats", Icons.Rounded.BarChart),
 }
 
 /**
- * The app frame: two-tab bottom navigation (Tuner -> Practice) and a fade-through between tabs.
+ * The app frame: bottom navigation and a fade-through between tabs.
  * Each tab keeps its scroll position and UI state while you're on the other tab.
  */
 @Composable
@@ -57,11 +61,12 @@ fun AppShell(
     onTab: (Tab) -> Unit,
     metronomePlaying: Boolean,
     songsLeftToday: Int,
+    timing: Boolean = false,
     content: @Composable (Tab) -> Unit,
 ) {
     // Keep the screen awake while tuning or while the metronome/chord drill runs.
     val view = LocalView.current
-    val keepOn = tab == Tab.Tuner || metronomePlaying
+    val keepOn = tab == Tab.Tuner || metronomePlaying || timing
     SideEffect { view.keepScreenOn = keepOn }
     val saveable = rememberSaveableStateHolder()
 
@@ -80,7 +85,7 @@ fun AppShell(
                                 badge = {
                                     when {
                                         item == Tab.Practice && metronomePlaying && !selected -> PlayingDot()
-                                        item == Tab.Practice && songsLeftToday > 0 -> Badge(
+                                        item == Tab.Songs && songsLeftToday > 0 -> Badge(
                                             containerColor = MaterialTheme.colorScheme.primary,
                                             contentColor = MaterialTheme.colorScheme.onPrimary,
                                         ) { Text("$songsLeftToday") }
@@ -88,7 +93,7 @@ fun AppShell(
                                 },
                             ) {
                                 val iconLabel = when {
-                                    item == Tab.Practice && songsLeftToday > 0 -> "${item.label}, $songsLeftToday songs left to practice today"
+                                    item == Tab.Songs && songsLeftToday > 0 -> "${item.label}, $songsLeftToday songs left to practice today"
                                     else -> null
                                 }
                                 Icon(item.icon, iconLabel)

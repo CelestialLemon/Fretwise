@@ -130,6 +130,7 @@ class RepertoireActions(
     /** Standalone strumming patterns and play-along. */
     val openStrumming: () -> Unit = {},
     val openPlayAlong: (Song) -> Unit = {},
+    val focusSong: (Song) -> Unit = {},
     val setVideoFolder: (android.net.Uri) -> Unit = {},
     /** Imports a song file (or chart) the user picked. */
     val importSongFile: (android.net.Uri) -> Unit = {},
@@ -226,7 +227,7 @@ fun RepertoireScreen(
             contentPadding = PaddingValues(bottom = 112.dp),
         ) {
             item(key = "header") {
-                ScreenHeader("Practice") {
+                ScreenHeader("Songs") {
                     BackupMenu(
                         videoFolderName = state.videoFolderName,
                         onSetVideoFolder = { folderLauncher.launch(null) },
@@ -349,6 +350,10 @@ fun RepertoireScreen(
             onChordChanges = {
                 detailId = null
                 actions.openChordChanges(song)
+            },
+            onFocus = {
+                detailId = null
+                actions.focusSong(song)
             },
             onPlayAlong = {
                 detailId = null

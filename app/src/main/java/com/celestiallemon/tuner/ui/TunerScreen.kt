@@ -82,12 +82,6 @@ fun TunerScreen(
         chromatic -> "Play a note"
         else -> "Play a string"
     }
-    val hintColor = when {
-        reading.active && reading.inTune -> Palette.InTune
-        reading.active -> Palette.Bone
-        allTuned -> Palette.InTune
-        else -> Palette.Muted
-    }
     val detail = reading.frequency?.let { f ->
         val target = reading.target?.frequency(state.a4)
         if (target != null) "%.1f Hz  ·  target %.1f Hz".format(f, target) else "%.1f Hz".format(f)
@@ -102,7 +96,6 @@ fun TunerScreen(
             inTune = reading.inTune,
             note = reading.target,
             hint = hint,
-            hintColor = hintColor,
             detail = detail,
             modifier = Modifier.align(Alignment.CenterHorizontally).fillMaxWidth().padding(horizontal = 16.dp),
         )
@@ -255,7 +248,7 @@ private fun ModeBar(
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Practice", color = Palette.InTune, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("Chords", color = Palette.InTune, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(4.dp))
                 Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, tint = Palette.InTune, modifier = Modifier.size(15.dp))
             }
