@@ -83,6 +83,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
+import com.celestiallemon.tuner.practice.ActivityType
+import com.celestiallemon.tuner.practice.PracticeFocus
+import com.celestiallemon.tuner.practice.rememberPracticeLog
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
@@ -217,6 +220,7 @@ class PlayAlongActivity : ComponentActivity() {
                 }
                 val chart = loaded.chart
                 PlayAlongScreen(
+                    songId = songId,
                     title = title,
                     artist = artist,
                     capoLabel = capoLabel.ifBlank { chart?.capoLabel.orEmpty() },
@@ -368,6 +372,7 @@ internal val SpeedOptions = listOf(0.5f, 0.75f, 0.85f, 0.9f, 0.95f, 1.0f)
 @OptIn(UnstableApi::class)
 @Composable
 private fun PlayAlongScreen(
+    songId: String,
     title: String,
     artist: String,
     capoLabel: String,
@@ -424,7 +429,8 @@ private fun PlayAlongScreen(
         }
     }
 
-    var isPlaying by remember { mutableStateOf(false) }
+    var isPlaying by remember(player) { mutableStateOf(false) }
+    rememberPracticeLog(if (isPlaying) PracticeFocus(ActivityType.Song, songId) else null)
     var ended by remember { mutableStateOf(false) }
     var positionMs by remember(videoUri) { mutableLongStateOf(initialPositionMs) }
     var durationMs by remember(videoUri) { mutableLongStateOf(((chart?.durationSec ?: 0.0) * 1000).toLong()) }

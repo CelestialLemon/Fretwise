@@ -6,6 +6,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,6 +48,9 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+private val DialInk = Color(0xFF342626)
+private val DialGreen = Color(0xFF00614A)
+
 /** Degrees either side of centre that ±50 cents covers. */
 private const val Sweep = 58f
 
@@ -57,7 +65,6 @@ fun Meter(
     inTune: Boolean,
     note: Note?,
     hint: String,
-    hintColor: Color,
     detail: String?,
     modifier: Modifier = Modifier,
 ) {
@@ -69,10 +76,10 @@ fun Meter(
     )
     val stateColor by animateColorAsState(
         targetValue = when {
-            !active -> Palette.Faint
-            inTune -> Palette.InTune
-            abs(cents) <= 15 -> Palette.Brass
-            else -> Palette.Off
+            !active -> DialInk.copy(alpha = .55f)
+            inTune -> DialGreen
+            abs(cents) <= 15 -> Color(0xFF944011)
+            else -> Color(0xFFAC2D1C)
         },
         animationSpec = tween(180),
         label = "state",
@@ -80,43 +87,61 @@ fun Meter(
     val glow by animateFloatAsState(if (active && inTune) 1f else 0f, tween(250), label = "glow")
     val labels = rememberTextMeasurer()
 
-    Column(modifier.widthIn(max = 460.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1.95f)) {
-        val radius: Dp = min(maxWidth.value * 0.44f, maxHeight.value * 0.9f).dp
-        Canvas(Modifier.fillMaxSize()) {
-            val r = radius.toPx()
-            val center = Offset(size.width / 2, size.height - 4.dp.toPx())
-            drawDial(center, r, needle, stateColor, glow, active)
-            val style = TextStyle(color = Palette.Muted, fontSize = 18.sp, fontFamily = Display)
-            for ((text, angle) in listOf("♭" to -Sweep - 9f, "♯" to Sweep + 9f)) {
-                val p = polar(center, r * 0.9f, angle)
-                val layout = labels.measure(text, style)
-                drawText(layout, topLeft = p - Offset(layout.size.width / 2f, layout.size.height / 2f))
-            }
-        }
-        Box(Modifier.align(Alignment.BottomCenter)) {
-            NoteName(note, if (active) Palette.Bone else Palette.Faint.copy(alpha = 0.7f))
-        }
-    }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (active && !inTune) {
-                    Text(
-                        text = formatCents(cents),
-                        color = stateColor,
-                        fontFamily = Display,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 17.sp,
-                    )
+    val frame = MaterialTheme.shapes.large
+    Column(
+        modifier.widthIn(max = 460.dp)
+            .background(Brush.verticalGradient(listOf(Color(0xFFFFEABC), Color(0xFFFFCAA0))), frame)
+            .border(3.dp, Palette.SurfaceHighest, frame)
+            .drawBehind {
+                val inset = 17.dp.toPx()
+                for (x in listOf(inset, size.width - inset)) {
+                    for (y in listOf(inset, size.height - inset)) {
+                        val c = Offset(x, y)
+                        drawCircle(DialInk.copy(alpha = .55f), 4.dp.toPx(), c)
+                        val delta = Offset(1.8.dp.toPx(), -1.8.dp.toPx())
+                        drawLine(Palette.Bone, c - delta, c + delta, 1.dp.toPx())
+                    }
                 }
-                Text(hint, color = hintColor, fontFamily = Display, fontWeight = FontWeight.Medium, fontSize = 17.sp)
             }
-            Text(
-                text = detail ?: " ",
-                color = Palette.Faint,
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 2.dp),
-            )
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1.95f)) {
+            val radius: Dp = min(maxWidth.value * 0.44f, maxHeight.value * 0.9f).dp
+            Canvas(Modifier.fillMaxSize()) {
+                val r = radius.toPx()
+                val center = Offset(size.width / 2, size.height - 4.dp.toPx())
+                drawDial(center, r, needle, stateColor, glow, active)
+                val style = TextStyle(color = DialInk, fontSize = 18.sp, fontFamily = Display)
+                for ((text, angle) in listOf("♭" to -Sweep - 9f, "♯" to Sweep + 9f)) {
+                    val p = polar(center, r * 0.9f, angle)
+                    val layout = labels.measure(text, style)
+                    drawText(layout, topLeft = p - Offset(layout.size.width / 2f, layout.size.height / 2f))
+                }
+            }
+            Box(Modifier.align(Alignment.BottomCenter)) {
+                NoteName(note, if (active) DialInk else DialInk.copy(alpha = 0.6f))
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (active && !inTune) {
+                Text(
+                    text = formatCents(cents),
+                    color = stateColor,
+                    fontFamily = Display,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 17.sp,
+                )
+            }
+            Text(hint, color = if (inTune) DialGreen else DialInk, fontFamily = Display, fontWeight = FontWeight.Medium, fontSize = 17.sp)
+        }
+        Text(
+            text = detail ?: " ",
+            color = DialInk.copy(alpha = .8f),
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 2.dp),
+        )
     }
 }
 
@@ -126,7 +151,7 @@ private fun NoteName(note: Note?, color: Color) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
                 // Nothing heard yet: keep the space so the layout doesn't jump on the first pluck.
-                text = note?.letter ?: " ",
+                text = note?.letter ?: "–",
                 color = color,
                 fontFamily = Display,
                 fontWeight = FontWeight.SemiBold,
@@ -167,8 +192,8 @@ private fun DrawScope.drawDial(center: Offset, r: Float, needle: Float, color: C
         size = androidx.compose.ui.geometry.Size(bandRadius * 2, bandRadius * 2),
         style = Stroke(width = width, cap = StrokeCap.Round),
     )
-    if (glow > 0f) band(Palette.InTune.copy(alpha = 0.22f * glow), 16.dp.toPx(), 2f)
-    band(Palette.InTune.copy(alpha = 0.55f + 0.45f * glow), 4.dp.toPx(), 0f)
+    if (glow > 0f) band(DialGreen.copy(alpha = 0.22f * glow), 16.dp.toPx(), 2f)
+    band(DialGreen.copy(alpha = 0.55f + 0.45f * glow), 4.dp.toPx(), 0f)
 
     // Ticks every 2 cents, longer every 10, lit up near the pointer.
     for (c in -50..50 step 2) {
@@ -177,7 +202,7 @@ private fun DrawScope.drawDial(center: Offset, r: Float, needle: Float, color: C
         val length = (if (c == 0) 22 else if (major) 14 else 7).dp.toPx()
         val distance = abs(angle - needleAngle)
         val proximity = if (active) (1f - distance / 14f).coerceIn(0f, 1f) else 0f
-        val base = if (major) Palette.Muted else Palette.Faint
+        val base = if (major) DialInk else DialInk.copy(alpha = .55f)
         val tickColor = lerp(base, color, proximity)
         drawLine(
             color = tickColor,
@@ -194,7 +219,7 @@ private fun DrawScope.drawDial(center: Offset, r: Float, needle: Float, color: C
     drawLine(color.copy(alpha = 0.22f), inner, outer, strokeWidth = 12.dp.toPx(), cap = StrokeCap.Round)
     drawLine(color, inner, outer, strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round)
     drawCircle(color, radius = 7.dp.toPx(), center = outer)
-    drawCircle(Palette.Background, radius = 3.dp.toPx(), center = outer)
+    drawCircle(Palette.Bone, radius = 3.dp.toPx(), center = outer)
 }
 
 private fun lerp(a: Color, b: Color, t: Float) = androidx.compose.ui.graphics.lerp(a, b, t)

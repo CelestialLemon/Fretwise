@@ -71,9 +71,13 @@ class PracticeEntryTest {
         // A fresh install: no songs yet, so the bundled charts are seeded as songs.
         File(app.filesDir, "repertoire.json").delete()
         app.getSharedPreferences("app", Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences("practice_time", Context.MODE_PRIVATE).edit().clear().commit()
         val intent = Intent(app, MainActivity::class.java).putExtra("tab", "Practice")
         scenario = ActivityScenario.launch(intent)
-        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Chord changes")).fetchSemanticsNodes().isNotEmpty() }
+        val repertoire = vm<RepertoireViewModel>()
+        compose.waitUntil(20_000) {
+            compose.onAllNodes(hasText("Chord changes")).fetchSemanticsNodes().isNotEmpty() && repertoire.state.value.loaded
+        }
     }
 
     @After
@@ -112,10 +116,52 @@ class PracticeEntryTest {
     }
 
     @Test
+    fun freePlayTimerPausesOnBackgroundAndPersistsAcrossRecreation() {
+        val prefs = app.getSharedPreferences("practice_time", Context.MODE_PRIVATE)
+        compose.onNodeWithText("Free play").performClick()
+        compose.onNodeWithText("Pause").assertExists()
+        compose.mainClock.advanceTimeBy(2600)
+        scenario.moveToState(Lifecycle.State.CREATED)
+        val saved = prefs.all.values.filterIsInstance<Long>().sum()
+        assertTrue("saves elapsed time on pause", saved > 0L)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.onNodeWithText("Resume").assertExists()
+        compose.mainClock.advanceTimeBy(3000)
+        compose.onNodeWithText("Finish").performClick()
+        compose.onNodeWithText("Stats").performClick()
+        compose.onNodeWithText("Practice mix").assertExists()
+        assertEquals(saved, prefs.all.values.filterIsInstance<Long>().sum())
+        scenario.recreate()
+        compose.onNodeWithText("Practice mix").assertExists()
+        compose.onNodeWithText("28 days").performClick()
+        compose.onNodeWithText("1 of 28").assertExists()
+    }
+
+    @Test
+    fun focusSongCarriesThroughToStrummingAndSilentPlay() {
+        val song = vm<RepertoireViewModel>().state.value.songs.single { it.chartId == "mine" }
+        compose.onNodeWithContentDescription("Change focus song").performClick()
+        compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText("Mine"))
+        compose.onNode(hasText("Mine") and hasText(song.artist) and hasClickAction()).performClick()
+        compose.onNodeWithText("Strumming").performScrollTo().performClick()
+        compose.onNodeWithText(song.title).assertExists()
+        compose.onNodeWithText("Play song").performClick()
+        compose.onNodeWithText("Start timer").performClick()
+        compose.mainClock.advanceTimeBy(2000)
+        compose.onNodeWithText("Pause").performClick()
+        compose.onNodeWithText("Mark as practiced").performClick()
+        compose.onNodeWithText("Finish").performClick()
+        compose.onNodeWithText("Stats").performClick()
+        compose.onNodeWithText("Most practiced").assertExists()
+        compose.onNodeWithText(song.title).assertExists()
+    }
+
+    @Test
     fun practiceTabOpensChordChangesAndStrummingAndComesBack() {
         compose.onNodeWithText("Chord changes").performScrollTo().performClick()
         compose.onNodeWithText("Start 1-minute drill").assertExists()
-        compose.onNodeWithText("1 minute · a chord on every beat").assertExists()
+        val selected = vm<ChordChangesViewModel>().state.value.songId
+        assertEquals(vm<RepertoireViewModel>().state.value.todaySongs.first().second.id, selected)
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Strumming").performScrollTo().performClick()
         compose.onNodeWithText("Listen").assertExists()
@@ -172,6 +218,8 @@ class PracticeEntryTest {
         compose.onNodeWithText("Stop").performClick()
         assertSilent(strumming.engine, "Stop")
         assertFalse(strumming.state.value.playing)
+        val log = app.getSharedPreferences("practice_time", Context.MODE_PRIVATE)
+        assertTrue("Listen previews are excluded", log.all.isEmpty())
 
         // Play along, then the Tuner tab.
         compose.onNodeWithText("Play along").performClick()
@@ -179,6 +227,7 @@ class PracticeEntryTest {
         assertEquals(StrumPlayMode.Practice, strumming.state.value.mode)
         compose.onNodeWithText("Tuner").performClick()
         assertSilent(strumming.engine, "Tuner tab")
+        assertTrue("Play along logged for focus song", log.all.keys.any { "/Strumming/" in it && !it.endsWith("/") })
         assertFalse(strumming.state.value.playing)
 
         // Back on the Practice tab the screen is where it was, silent until asked.
@@ -211,6 +260,7 @@ class PracticeEntryTest {
         val chart = repertoire.state.value.charts.getValue("mine")
         assertEquals("Mine", song.title)
 
+        compose.onNodeWithText("Songs").performClick()
         // Open the song from the list: its sheet offers the song's chord changes.
         compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText("Mine"))
         compose.onAllNodesWithText("Mine").onFirst().performClick()
@@ -262,6 +312,8 @@ class PracticeEntryTest {
         compose.waitUntil(10_000) { file.exists() }
         compose.runOnIdle { metronome.setBpm(97) }
         val before = file.readText()
+        compose.onNodeWithContentDescription("Change focus song").performClick()
+        compose.onNodeWithText("No song · free practice").performClick()
         // The tempo controls sit next to the Start/Play buttons: no scrolling needed.
         compose.onNodeWithText("Chord changes").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Faster").performClick()

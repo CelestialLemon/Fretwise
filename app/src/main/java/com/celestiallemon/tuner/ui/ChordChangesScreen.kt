@@ -133,6 +133,7 @@ fun ChordChangesScreen(
     modifier: Modifier = Modifier,
     song: SongChordInfo? = null,
     onPlaySong: () -> Unit = {},
+    onStrum: (() -> Unit)? = null,
 ) {
     Column(modifier.fillMaxSize()) {
         PracticeHeader(
@@ -160,7 +161,7 @@ fun ChordChangesScreen(
         val result = state.result
         when {
             state.running -> DrillStage(state, playhead, actions, Modifier.weight(1f))
-            result != null -> DrillSummary(result, state, actions, Modifier.weight(1f))
+            result != null -> DrillSummary(result, state, actions, Modifier.weight(1f), onStrum)
             else -> DrillSetup(state, song, actions, Modifier.weight(1f))
         }
     }
@@ -756,7 +757,7 @@ private fun CountIn(f: ChordDrillFrame, first: String) {
 }
 
 @Composable
-private fun DrillSummary(result: ChordDrillResult, state: ChordChangesUiState, actions: ChordChangesActions, modifier: Modifier) {
+private fun DrillSummary(result: ChordDrillResult, state: ChordChangesUiState, actions: ChordChangesActions, modifier: Modifier, onStrum: (() -> Unit)?) {
     Column(
         modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -777,7 +778,13 @@ private fun DrillSummary(result: ChordDrillResult, state: ChordChangesUiState, a
         }
         Spacer(Modifier.height(16.dp))
         LoopRow(result.chords, current = null)
-        Spacer(Modifier.height(28.dp))
+        if (onStrum != null) {
+            Spacer(Modifier.height(16.dp))
+            FilledTonalButton(onClick = onStrum, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                Text("Next · Strumming")
+            }
+        }
+        Spacer(Modifier.height(16.dp))
         Button(
             onClick = actions.start,
             modifier = Modifier.fillMaxWidth().height(64.dp),

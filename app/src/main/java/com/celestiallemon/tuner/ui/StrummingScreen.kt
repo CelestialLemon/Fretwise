@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.celestiallemon.tuner.playalong.StrumDir
+import com.celestiallemon.tuner.repertoire.Song
 import com.celestiallemon.tuner.practice.BarLengths
 import com.celestiallemon.tuner.practice.PracticePlayhead
 import com.celestiallemon.tuner.practice.StarterPatterns
@@ -112,6 +114,8 @@ fun StrummingScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     messages: Flow<StrummingViewModel.Message> = emptyFlow(),
+    song: Song? = null,
+    onPlaySong: () -> Unit = {},
 ) {
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(messages) {
@@ -153,12 +157,13 @@ fun StrummingScreen(
         Column(Modifier.fillMaxSize().padding(padding)) {
             PracticeHeader(
                 title = "Strumming",
-                subtitle = "Build a pattern, hear it, play along",
+                subtitle = song?.title ?: "Build a pattern, hear it, play along",
                 onBack = {
                     actions.stop()
                     onBack()
                 },
             ) {
+                if (song != null) FilledTonalButton(onClick = onPlaySong) { Text("Play song") }
                 IconButton(onClick = actions.newPattern) { Icon(Icons.Rounded.Add, "New pattern") }
             }
             Column(
@@ -173,7 +178,7 @@ fun StrummingScreen(
                 PlayerCard(state, actions, Modifier.padding(horizontal = 16.dp))
                 Spacer(Modifier.height(16.dp))
             }
-            PlayBar(state, shown, actions, Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+            PlayBar(state, shown, actions, song?.bpm, Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
         }
     }
 
@@ -355,7 +360,12 @@ private fun StrumSlotTile(grid: StrumGrid, step: Int, active: Boolean, dir: Stru
         onBeat -> MaterialTheme.colorScheme.surfaceContainerHighest
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val ink = if (active) Palette.Background else if (dir == StrumDir.Rest) Palette.Faint else Palette.Bone
+    val ink = when {
+        active -> Palette.Background
+        dir == StrumDir.Rest -> Palette.Faint
+        dir == StrumDir.Down -> Palette.InTune
+        else -> Palette.Lake
+    }
     val spoken = when (dir) {
         StrumDir.Down -> "down"
         StrumDir.Up -> "up"
@@ -432,7 +442,7 @@ private fun ToggleChip(label: String, on: Boolean, onChange: (Boolean) -> Unit, 
 
 /** Status (while playing), tempo, then Listen / Play along (or one big Stop). Pinned at the bottom, within thumb reach. */
 @Composable
-private fun PlayBar(state: StrummingUiState, frame: StrumFrame, actions: StrummingActions, modifier: Modifier) {
+private fun PlayBar(state: StrummingUiState, frame: StrumFrame, actions: StrummingActions, songBpm: Int?, modifier: Modifier) {
     Column(modifier.fillMaxWidth()) {
         if (state.playing) {
             Text(
@@ -442,7 +452,16 @@ private fun PlayBar(state: StrummingUiState, frame: StrumFrame, actions: Strummi
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 6.dp),
             )
         }
-        TempoBar(state.bpm, actions.setBpm, caption = if (frame.audibleBpm != null) "BPM · playing ${frame.audibleBpm}" else "BPM")
+        val presets = listOf(40, 60, 80, 100, 120)
+        TempoBar(
+            state.bpm, actions.setBpm,
+            caption = when {
+                frame.audibleBpm != null -> "BPM · playing ${frame.audibleBpm}"
+                songBpm != null -> "BPM · song $songBpm"
+                else -> "BPM"
+            },
+            presets = if (songBpm == null || songBpm in presets) presets else (presets.dropLast(1) + songBpm).sorted(),
+        )
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (state.playing) {

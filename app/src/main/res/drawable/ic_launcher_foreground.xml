@@ -1,26 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A brass tuning dial with its needle a hair off centre. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:pathData="M31,66 A23,23 0 0 1 77,66"
-        android:strokeColor="#E0B465"
-        android:strokeWidth="4.5"
-        android:strokeLineCap="round" />
-    <path
-        android:pathData="M54,38.5 L54,44"
-        android:strokeColor="#7FD6A3"
-        android:strokeWidth="3"
-        android:strokeLineCap="round" />
-    <path
-        android:pathData="M54,66 L58.5,46"
-        android:strokeColor="#F3E7D3"
-        android:strokeWidth="3.5"
-        android:strokeLineCap="round" />
-    <path
-        android:pathData="M54,66 m-5,0 a5,5 0 1 0 10,0 a5,5 0 1 0 -10,0"
-        android:fillColor="#E0B465" />
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Three string cutouts form an F inside a pick, including in monochrome mode. -->
+    <group android:pivotX="54" android:pivotY="54" android:rotation="15">
+        <path
+            android:fillType="evenOdd"
+            android:fillColor="#FF995F"
+            android:pathData="M27,42 C27,24 81,24 81,42 C81,56 63,81 54,81 C45,81 27,56 27,42 Z
+                M43,38 h22 a2.3,2.3 0,0 1,0 4.6 h-22 a2.3,2.3 0,0 1,0 -4.6 Z
+                M43,47 h15 a2.3,2.3 0,0 1,0 4.6 h-15 a2.3,2.3 0,0 1,0 -4.6 Z
+                M43,56 h8 a2.3,2.3 0,0 1,0 4.6 h-8 a2.3,2.3 0,0 1,0 -4.6 Z" />
+    </group>
 </vector>
